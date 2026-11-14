@@ -19,7 +19,7 @@
  *     | node <contexts>/local-html-roundtrip.mjs open ka-exam - --slug <slug>
  *
  * Spec shapes — each field's meaning is the skill's, not this file's:
- *   digest-cards  { slug, round, summary, cards: [{ src, ko, words: [{ word, meaning }], verdict }] }
+ *   digest-cards  { slug, round, summary, cards: [{ src, ko, words: [{ word, meaning }], note?, verdict }] }
  *                 verdict = save | explain | drop  (the radio pre-selected as the AI's call)
  *   exam-sheet    { title, questions: [{ title, diagramHint? }] }
  *   exam-result   { title, questions: [{ title, verdict, reason?, explanation?, official?, unverified?, diagram? }] }
@@ -34,8 +34,10 @@
  *
  * Escaping rule: text that must survive verbatim is escaped, prose the AI wrote is not.
  * `src`·`answer`·`diagram`·`explanation`·`official`·question titles are escaped — the digest quote becomes an Official
- * Answer downstream, so a stray tag would follow it into knowledge/. `ko`·`words`·`reason`·
- * `summary` pass through raw, because the skill is told to use `<strong>`/`<code>` there.
+ * Answer downstream, so a stray tag would follow it into knowledge/. `reason` passes through raw.
+ * digest `ko`·`words`·`note`·`summary` keep only `<p>`/`<strong>`/`<code>` (sanitizeProse) — Gemini and the main
+ * session both write them, so enforcement lives here once. The writers are told the same tags in loop.md and in
+ * digest.mts glossPrompt; change all three together.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,6 +49,8 @@ interface DigestCard {
   src: string;
   ko: string;
   words?: { word: string; meaning: string }[];
+  // 의역만으로는 알 수 없는 근거(겹치는 knowledge 경로 등). 회수 payload에 실려 회차 기록까지 간다.
+  note?: string;
   verdict: DigestVerdict;
 }
 interface DigestSpec {
@@ -88,6 +92,23 @@ function escapeHtml(text: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+// digest 카드의 ko·words·summary는 AI가 쓴 HTML이다. 허용한 태그만 살리고 나머지 꺾쇠·&는 글자로 바꾼다.
+// 이게 없으면 `Array<T>`·`<Suspense>` 같은 낱말이 태그로 먹혀 화면에서 사라진다.
+// 이미 엔티티로 적은 글자는 한 번 되돌린 뒤 다시 바꿔, 두 번 바뀌지 않게 한다.
+const ALLOWED_TAG = /(<\/?(?:p|strong|code)>)/;
+function sanitizeProse(text: string): string {
+  return text
+    .split(ALLOWED_TAG)
+    .map((part) =>
+      ALLOWED_TAG.test(part)
+        ? part
+        : part
+            .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+    )
+    .join('');
 }
 
 // Data handed to the page's own <script>. `</script>` inside a string would close the block early,
@@ -233,7 +254,7 @@ function buildDigestCards(spec: DigestSpec): string {
         fail(`카드 ${index + 1}의 verdict "${card.verdict}" — save/explain/drop 중 하나여야 한다.`);
       }
       const words = (card.words ?? [])
-        .map(({ word, meaning }) => `<li><b>${word}</b>: ${meaning}</li>`)
+        .map(({ word, meaning }) => `<li><b>${sanitizeProse(word)}</b>: ${sanitizeProse(meaning)}</li>`)
         .join('');
       const radios = DIGEST_VERDICTS.map(
         (verdict) =>
@@ -241,7 +262,7 @@ function buildDigestCards(spec: DigestSpec): string {
       ).join('\n');
       return `  <div class="card">
     <div class="src">${escapeHtml(card.src)}</div>
-    <div class="ko">${card.ko}</div>
+    <div class="ko">${sanitizeProse(card.ko)}${card.note?.trim() ? `<div class="note">(${sanitizeProse(card.note)})</div>` : ''}</div>
 ${words ? `    <ul class="words">${words}</ul>\n` : ''}    <div class="pick">
 ${radios}
     </div>
@@ -259,7 +280,7 @@ ${radios}
 
 ${cards}
 
-  <div class="summary">${spec.summary}<br><br>AI 판정: ${counts}</div>
+  <div class="summary">${sanitizeProse(spec.summary)}<br><br>AI 판정: ${counts}</div>
 
   <button onclick="collect()">제출</button>
 
@@ -269,6 +290,8 @@ ${OUTPUT_BLOCK}
     const HEADS = ${toScriptJson(heads)};
     // AI가 찍은 기본값. 사용자 판정과 나란히 회수해야 OFF가 둘이 엇갈린 문장을 compact 뒤에도 안다.
     const AI_VERDICTS = ${toScriptJson(spec.cards.map((card) => card.verdict))};
+    // 괄호 근거. 채팅·HTML에만 두면 compact 뒤 OFF가 어느 문장이 어느 knowledge 파일을 가리켰는지 잃는다.
+    const NOTES = ${toScriptJson(spec.cards.map((card) => card.note?.trim() || null))};
     const EMOJI = { save: "✅", explain: "📝", drop: "❌" };
     const LABEL = { save: "저장", explain: "해설", drop: "버림" };
 
@@ -302,6 +325,7 @@ ${COLLECT_SCRIPT(`{
         items: HEADS.map((head, index) => ({
           i: index, head,
           ai: AI_VERDICTS[index],
+          note: NOTES[index],
           verdict: (document.querySelector('input[name="v' + index + '"]:checked') || {}).value || null
         }))
       }`)}

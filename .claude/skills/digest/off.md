@@ -43,7 +43,7 @@ ON에서 겹침 목록에 오른 파일마다 아래 셋 중 하나로 정해 �
 
 새 질문을 만들기 전에, 재료가 기존 Q&A를 채우거나 보강할 수 있는지 본다. 맞닿는 기존 질문은 두 곳에서 찾는다.
 
-- **저장** 중 의역 뒤 괄호에 기존 `knowledge/<경로>.md`를 적어둔 재료가 가리키는 질문
+- **저장** 중 `selections`의 `note`에 기존 `knowledge/<경로>.md`가 적힌 재료가 가리키는 질문
 - knowledge/ 전체에서 이번 내용과 맞닿는 미완성 질문. `[UNVERIFIED]` 질문, 그리고 Official Answer 없이 User/Additional Answer만 있는 질문. 마커 정의는 [document-structure.md](../../../local/contexts/document-structure.md)의 "미완성 질문 처리" 참고
 
 | 맞닿은 질문 | 재료 | 처리 |

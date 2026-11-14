@@ -25,8 +25,8 @@
  *   <어떻게 풀어줬나>
  *   LOG
  *   npm run --silent digest -- read <slug>   # 로그가 없으면 exit 1
- *   npm run --silent digest -- gloss <slug> <URL> <<'S'   # 회차를 기록하고 Gemini 카드를 받는다 → {round, cards}
- *   ["문장1", "문장2"]
+ *   npm run --silent digest -- gloss <slug> <URL> [--by-main] <<'S'   # 회차를 기록하고 Gemini 카드를 받는다 → {round, cards}
+ *   ["문장1", "문장2"]                                              # --by-main: Gemini 없이 기록만, 빈 카드 + 작성 지시(prompt)
  *   S
  *   npm run --silent digest -- select <slug> <<'J'   # 페이지에서 복사한 선택 JSON을 그 회차에 붙인다
  *   <선택 JSON>
@@ -249,6 +249,8 @@ interface RoundRecord {
   verdicts?: Verdict[];
   // 페이지에 기본값으로 찍어 둔 AI 판정. OFF 회고가 사용자 판정과 엇갈린 문장을 찾을 때 읽는다.
   aiVerdicts?: Verdict[];
+  // 카드의 괄호 근거(겹치는 knowledge 경로 등). OFF가 저장 문장을 기존 질문에 붙일 때 읽는다.
+  notes?: (string | null)[];
   // 페이지를 못 띄웠거나 사용자가 건너뛴 회차. 선택이 없어도 OFF를 막지 않는다.
   skipped?: boolean;
 }
@@ -312,21 +314,8 @@ ${JSON.stringify(sentences, null, 2)}
 `;
 }
 
-// 카드의 ko·words는 페이지에 HTML 그대로 들어간다. 모델이 허용한 태그만 살리고 나머지 꺾쇠·&는 글자로 바꾼다.
-// 이게 없으면 `Array<T>`·`<Suspense>` 같은 낱말이 태그로 먹혀 화면에서 사라진다.
-const ALLOWED_TAG = /(<\/?(?:p|strong|code)>)/;
-function sanitizeHtml(text: string): string {
-  return text
-    .split(ALLOWED_TAG)
-    .map((part) =>
-      ALLOWED_TAG.test(part)
-        ? part
-        : part
-            .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
-    )
-    .join('');
-}
+// 카드의 ko·words는 페이지에 HTML로 들어간다. 허용 태그 밖의 꺾쇠·&는 build-page의 sanitizeProse가 글자로 바꾼다.
+// 메인이 --by-main으로 채운 카드도 같은 함수를 거치도록, 여기서는 바꾸지 않는다.
 
 interface GlossCard {
   src: string;
@@ -336,7 +325,10 @@ interface GlossCard {
 
 // 단락 하나를 회차로 기록하고, 카드의 한글 의역·영단어 해설을 Gemini에 받아 온다.
 // 회차 번호는 기록에서 센다. 0단계에서 멈춘 단락이나 선택 JSON은 회차를 먹지 않는다.
-function gloss(slug: string, url: string): void {
+// byMain: Gemini 호출이 실패한 뒤 사용자가 메인이 대신 쓰는 것을 승인한 경우. Gemini를 부르지 않고
+// 원문 검사·회차 기록만 한 뒤 ko·words가 빈 카드와 Gemini에 보냈을 작성 지시(prompt)를 낸다.
+// 메인이 직접 쓰면 회차가 기록되지 않아 select가 깨지고, 작성 지시를 따로 적으면 glossPrompt와 갈라진다.
+function gloss(slug: string, url: string, byMain: boolean): void {
   if (!URL.canParse(url)) fail(`URL이 아니다: ${url}`);
   const sentences = readStdinJson('비어 있지 않은 문장 문자열의 JSON 배열');
   if (!Array.isArray(sentences) || !sentences.length || !sentences.every((sentence) => typeof sentence === 'string' && sentence.trim())) {
@@ -350,17 +342,33 @@ function gloss(slug: string, url: string): void {
   const missing = sentences.filter((sentence) => !text.includes(normalize(sentence)));
   if (missing.length) fail(`원문에 없는 문장이 있다. has로 다시 대조해 원문 문장으로 고치거나 뺀 뒤 실행한다.\n${missing.map((sentence) => `X ${sentence}`).join('\n')}`);
 
+  if (byMain) {
+    const round = rounds.length + 1;
+    rounds.push({ round, url, sentences });
+    fs.writeFileSync(roundsFile(slug), JSON.stringify(rounds, null, 2));
+    console.log(JSON.stringify({ round, cards: sentences.map((src) => ({ src, ko: '', words: [] })), prompt: glossPrompt(sentences) }));
+    return;
+  }
+
   const askLlm = spawnSync(process.execPath, [ASK_LLM_PATH, '--vendor', 'gemini', '--schema', GLOSS_SCHEMA_PATH, '-'], {
     input: glossPrompt(sentences),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   });
-  // ask-llm의 실패 사유(멈추라는 지시 포함)는 그대로 넘긴다.
-  if (askLlm.status !== 0) fail(askLlm.stderr.trim() || `ask-llm이 종료코드 ${askLlm.status}로 끝났다`);
+  // Gemini 쪽 실패에만 이 안내를 붙인다. 원문·회차 기록 실패와 갈라야, --by-main으로 다시 돌려도 같은 검사에 걸리는 일이 없다.
+  const geminiFail = (reason: string): never =>
+    fail(`${reason}\n[Gemini 실패] 위 사유 안의 "멈춘다" 지시 대신 이 줄을 따른다. 위 사유를 사용자에게 보이고, 이번 회차만 메인이 의역·영단어 해설을 작성할지 묻는다(묻지 않고 작성하면 사용자는 Gemini가 사용되지 않은 것도, Claude 한도가 사용된 것도 모른다). 승인하면 같은 명령에 --by-main을 붙여 다시 실행하고, 출력된 prompt대로 빈 ko·words를 채운다. 거절하면 Gemini를 다시 호출하지 않고, 이 단락은 회차가 기록되지 않아 OFF 후보에서 빠진다고 알린 뒤 사용자의 다음 지시를 기다린다.`);
+  // ask-llm의 실패 사유는 그대로 넘긴다.
+  if (askLlm.status !== 0) geminiFail(askLlm.stderr.trim() || `ask-llm이 종료코드 ${askLlm.status}로 끝났다`);
 
-  const cards: GlossCard[] = JSON.parse(askLlm.stdout).cards;
-  if (cards.length !== sentences.length) {
-    fail(`Gemini가 문장 ${sentences.length}개에 카드 ${cards.length}장을 보냈다. 이 사유를 사용자에게 보이고 멈춘다.`);
+  let cards: GlossCard[] = [];
+  try {
+    cards = JSON.parse(askLlm.stdout).cards;
+  } catch {
+    geminiFail(`Gemini 답이 JSON이 아니다: ${askLlm.stdout.slice(0, 500)}`);
+  }
+  if (!Array.isArray(cards) || cards.length !== sentences.length) {
+    geminiFail(`Gemini가 문장 ${sentences.length}개에 카드 ${Array.isArray(cards) ? cards.length : 0}장을 보냈다.`);
   }
 
   const round = rounds.length + 1;
@@ -370,8 +378,8 @@ function gloss(slug: string, url: string): void {
   const result = cards.map((card, index) => ({
     // 원문은 넘긴 문장으로 덮는다. 모델이 옮기다 바꾼 글자가 Official Answer로 흘러가지 않게.
     src: sentences[index],
-    ko: sanitizeHtml(card.ko),
-    words: card.words.map(({ word, meaning }) => ({ word: sanitizeHtml(word), meaning: sanitizeHtml(meaning) })),
+    ko: card.ko,
+    words: card.words,
   }));
   console.log(JSON.stringify({ round, cards: result }));
 }
@@ -379,7 +387,7 @@ function gloss(slug: string, url: string): void {
 // 페이지에서 복사한 선택 JSON을 그 회차 기록에 붙인다. 어느 회차든 받으므로 늦게 붙여넣어도 빠지지 않는다.
 function select(slug: string): void {
   const payload = readStdinJson('digest 페이지에서 복사한 선택 JSON') as {
-    __skill?: string; slug?: string; round?: number; items?: { head: string; ai?: string; verdict: string | null }[];
+    __skill?: string; slug?: string; round?: number; items?: { head: string; ai?: string; note?: string | null; verdict: string | null }[];
   };
   const retry = '이 세션에서 연 digest 페이지의 클립보드 복사를 다시 눌러 붙여넣어 달라고 사용자에게 안내한다.';
   if (payload.__skill !== 'ka-digest' || payload.slug !== slug) fail(`다른 페이지의 값이다 (__skill: ${payload.__skill}, slug: ${payload.slug}). ${retry}`);
@@ -394,6 +402,7 @@ function select(slug: string): void {
   });
   record.verdicts = items.map((item) => item.verdict as Verdict);
   if (items.every((item) => VERDICTS.includes(item.ai as Verdict))) record.aiVerdicts = items.map((item) => item.ai as Verdict);
+  record.notes = items.map((item) => (typeof item.note === 'string' && item.note.trim() ? item.note : null));
   record.skipped = false;
   fs.writeFileSync(roundsFile(slug), JSON.stringify(rounds, null, 2));
   const counts = VERDICTS.map((verdict) => `${verdict} ${record.verdicts!.filter((picked) => picked === verdict).length}`).join(' · ');
@@ -411,7 +420,7 @@ function skip(slug: string, round: number): void {
   console.log(`${round}회차를 건너뛴다. 이 회차 문장은 OFF 후보에 들어가지 않는다.`);
 }
 
-// OFF가 읽는다. 회차마다 URL과 문장별 판정(사용자 verdict, AI 기본값 ai)을 낸다. 선택을 안 받은 회차가 있으면 실패한다.
+// OFF가 읽는다. 회차마다 URL과 문장별 판정(사용자 verdict, AI 기본값 ai)과 괄호 근거(note)를 낸다. 선택을 안 받은 회차가 있으면 실패한다.
 function selections(slug: string): void {
   const rounds = readRounds(slug).filter((record) => !record.skipped);
   const pending = rounds.filter((record) => !record.verdicts).map((record) => record.round);
@@ -419,8 +428,8 @@ function selections(slug: string): void {
     fail(`선택을 아직 안 받은 회차가 있다: ${pending.join(', ')}. 그 회차 페이지의 선택 JSON을 붙여넣어 달라고 사용자에게 안내한다. ` +
       `그 회차 페이지가 없거나 사용자가 건너뛰겠다고 하면 \`npm run --silent digest -- skip ${slug} <회차>\`로 표시하고 다시 실행한다.`);
   }
-  console.log(JSON.stringify(rounds.map(({ round, url, sentences, verdicts, aiVerdicts }) => ({
-    round, url, sentences: sentences.map((src, index) => ({ src, verdict: verdicts![index], ai: aiVerdicts?.[index] ?? null })),
+  console.log(JSON.stringify(rounds.map(({ round, url, sentences, verdicts, aiVerdicts, notes }) => ({
+    round, url, sentences: sentences.map((src, index) => ({ src, verdict: verdicts![index], ai: aiVerdicts?.[index] ?? null, note: notes?.[index] ?? null })),
   })), null, 2));
 }
 
@@ -476,8 +485,8 @@ switch (cmd) {
     break;
   case 'gloss':
     needSlug();
-    if (!sourceUrl) fail('Usage: digest gloss <slug> <이 단락의 출처 URL> <<\'S\' ["문장1", ...] S');
-    gloss(arg, sourceUrl);
+    if (!sourceUrl || sourceUrl.startsWith('--')) fail('Usage: digest gloss <slug> <이 단락의 출처 URL> [--by-main] <<\'S\' ["문장1", ...] S');
+    gloss(arg, sourceUrl, process.argv.includes('--by-main'));
     break;
   case 'select':
     needSlug();
