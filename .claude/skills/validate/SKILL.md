@@ -7,7 +7,7 @@ argument-hint: [대상 파일/디렉토리 경로 또는 "전체"]
 
 ## 목적
 
-[`knowledge/`](../../../local/contexts/directory-roles.md)·`reference/`·`explained/` 하위 문서가 KA 규칙을 지키는지 검증하고, 위반을 수정한다.
+[`knowledge/`](../../../meta/conventions/directory-roles.md)·`reference/`·`explained/` 하위 문서가 KA 규칙을 지키는지 검증하고, 위반을 수정한다.
 
 KA의 다른 스킬은 문서 양식이 지켜진다는 전제 위에서 돈다 — 양식이 깨진 문서는 출제에서 조용히 빠지거나 잘못 채점되고, 그 손해는 복습할 때가 아니라 나중에 드러난다. 문서 수가 사람이 훑을 수 있는 규모를 넘은 뒤로는 검사하는 쪽이 따로 있어야 한다.
 
@@ -17,10 +17,10 @@ KA의 다른 스킬은 문서 양식이 지켜진다는 전제 위에서 돈다 
 
 | 규칙 | 파일 |
 |------|------|
-| 문서 구조 | [document-structure.md](../../../local/contexts/document-structure.md) |
-| 콘텐츠 포맷 | [content-format.md](../../../local/contexts/content-format.md) |
-| 파일 배치 | [file-placement.md](../../../local/contexts/file-placement.md) |
-| 태그 목록 | [tags.md](../../../local/contexts/tags.md) |
+| 문서 구조 | [document-structure.md](../../../meta/conventions/document-structure.md) |
+| 콘텐츠 포맷 | [content-format.md](../../../meta/conventions/content-format.md) |
+| 파일 배치 | [file-placement.md](../../../meta/conventions/file-placement.md) |
+| 태그 목록 | [tags.md](../../../meta/conventions/tags.md) |
 
 ## 결정론 체크 — 린터 스크립트
 

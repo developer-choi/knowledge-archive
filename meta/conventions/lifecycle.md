@@ -9,7 +9,7 @@ KA 레포는 학습 콘텐츠를 생성·소비하는 사이클이 명확히 분
 | `/digest` | 공식 문서 URL, 기존 `knowledge/`·`explained/`, backlog 레포 `projects/knowledge-archive/` | `knowledge/<rel>.md`, `explained/<rel>.md`, `assets/<rel>/`, 다 소화된 backlog 항목 삭제 |
 | `/exam` | `knowledge/<rel>.md`, `explained/<rel>.md` | 답안에 지시문이 있을 때만 그 지시대로 `knowledge/` |
 | `/review` | `knowledge/<rel>.md`, `explained/<rel>.md` | 없음 |
-| `/validate` | `knowledge/`·`reference/`·`explained/`, `local/contexts/` 규칙 문서 | 같은 세 폴더의 위반 수정 |
+| `/validate` | `knowledge/`·`reference/`·`explained/`, `meta/conventions/` 규칙 문서 | 같은 세 폴더의 위반 수정 |
 | `/primary-source` | KA 내부, 외부 공식문서 | 없음 |
 
 ## 동기화 규칙
@@ -22,7 +22,7 @@ KA 레포는 학습 콘텐츠를 생성·소비하는 사이클이 명확히 분
 
 ### contexts → 양식 위반 검출
 
-`local/contexts/`를 고치면 기존 문서가 새 규칙의 판단 체크를 어기는지 `/validate 전체`로 본다. 린터 체크는 pre-commit이 그 커밋에서 전체를 다시 돈다.
+`meta/conventions/`를 고치면 기존 문서가 새 규칙의 판단 체크를 어기는지 `/validate 전체`로 본다. 린터 체크는 pre-commit이 그 커밋에서 전체를 다시 돈다.
 
 ## explained/ 트리 = 학습자 모델
 

@@ -17,7 +17,7 @@ module.exports = {
       [
         // .claude/skills/
         'skills',
-        // local/contexts/
+        // meta/conventions/
         'contexts',
         // knowledge/
         'knowledge',

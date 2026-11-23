@@ -20,7 +20,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 
 const KA_ROOT = path.resolve(import.meta.dirname, '..');
-const GUIDE = path.join(KA_ROOT, 'local/contexts/explanation-guide.md');
+const GUIDE = path.join(KA_ROOT, 'meta/conventions/explanation-guide.md');
 
 // 1차 그물. 이 낱말이 든 삭제 줄만 사람이 볼 후보로 올린다 — 좁게 잡으면 새 표현을 놓치고,
 // 넓게 잡으면 후보가 삭제분 전체가 되어 아무도 안 읽는다.
@@ -60,7 +60,7 @@ for (const line of diff.split(/\r?\n/)) {
 
 if (candidates.length) {
   console.log('\n[세션 맥락 표현 후보] explained/에서 지워진 줄에 목록 밖 표현이 있을 수 있습니다.');
-  console.log('금지 문구로 올릴 것이 있으면 local/contexts/explanation-guide.md §3의 session-phrases 표에 직접 추가하세요.');
+  console.log('금지 문구로 올릴 것이 있으면 meta/conventions/explanation-guide.md §3의 session-phrases 표에 직접 추가하세요.');
   console.log('(오타 수정·내용 변경으로 지운 줄과 HTTP 세션 같은 오탐이 섞여 있으니 그대로 넣지 마세요.)\n');
   for (const c of candidates.slice(0, 10)) console.log(`  - ${c.slice(0, 140)}`);
   if (candidates.length > 10) console.log(`  … 외 ${candidates.length - 10}건`);

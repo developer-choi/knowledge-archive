@@ -4,7 +4,7 @@
  * Enforces the mechanically-decidable subset of the `validate` skill's checks
  * (grep / regex / structural). Judgment checks (OA language = English-original
  * vs Korean paraphrase, cross-file duplicate-explanation, Reference URL lookup)
- * stay in the validate skill (LLM). Rule definitions live in local/contexts/*.md;
+ * stay in the validate skill (LLM). Rule definitions live in meta/conventions/*.md;
  * this script only ENFORCES them — each check cites its source rule.
  *
  * The authoritative check list is CHECK_REGISTRY below — adding a check means adding a registry
@@ -221,11 +221,11 @@ function parseTagList(value: string): string[] {
     .filter((t) => t !== '');
 }
 
-// Official tag registry — `- \`tag\`: 설명` lines in local/contexts/tags.md (the doc IS the source).
+// Official tag registry — `- \`tag\`: 설명` lines in meta/conventions/tags.md (the doc IS the source).
 let tagRegistryCache: Set<string> | null = null;
 function officialTags(): Set<string> {
   if (tagRegistryCache) return tagRegistryCache;
-  const src = fs.readFileSync(path.join(KA_ROOT, 'local/contexts/tags.md'), 'utf8');
+  const src = fs.readFileSync(path.join(KA_ROOT, 'meta/conventions/tags.md'), 'utf8');
   tagRegistryCache = new Set([...src.matchAll(/^-\s+`([^`]+)`\s*:/gm)].map((m) => m[1]));
   return tagRegistryCache;
 }
@@ -263,7 +263,7 @@ function lintFrontmatter(rel: string, lines: Line[]): Finding[] {
     }
     const registry = officialTags();
     for (const t of list) {
-      if (!registry.has(t)) add(tags.line, 'K15', `미등록 태그 "${t}" (local/contexts/tags.md에 먼저 등록)`);
+      if (!registry.has(t)) add(tags.line, 'K15', `미등록 태그 "${t}" (meta/conventions/tags.md에 먼저 등록)`);
     }
   }
 
@@ -315,7 +315,7 @@ function lintProfanity(rel: string, lines: Line[]): Finding[] {
 
 // E9. The phrase list lives in the rule doc, not here — explanation-guide §3 IS the list, so the
 // place a human edits and the place the machine reads are one. Tables between the marker comments.
-const SESSION_PHRASE_GUIDE = 'local/contexts/explanation-guide.md';
+const SESSION_PHRASE_GUIDE = 'meta/conventions/explanation-guide.md';
 function markedRows(src: string, marker: string): string[] {
   const block = src.match(new RegExp(`<!--\\s*${marker}\\s*-->([\\s\\S]*?)<!--\\s*/${marker}\\s*-->`));
   if (!block) return [];
@@ -1014,11 +1014,11 @@ function lintOaExplainedSync(rel: string): Finding[] {
 
 // Tooling roots, not content roots. The CLAUDE.md checklist is about content roots (its example is
 // `archives/`) — these three hold scripts·rules·meta docs and have no role entry to write.
-const NON_CONTENT_ROOTS = new Set(['scripts', 'local', 'meta', 'node_modules']);
+const NON_CONTENT_ROOTS = new Set(['scripts', 'meta', 'node_modules']);
 
 const ROOT_DOC_FILES = [
   'CLAUDE.md',
-  'local/contexts/directory-roles.md',
+  'meta/conventions/directory-roles.md',
 ];
 
 function lintRepo(): Finding[] {

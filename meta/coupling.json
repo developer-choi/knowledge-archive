@@ -12,17 +12,17 @@
     {
       "name": "tags 규칙 ↔ 공식 태그 목록",
       "files": [
-        "local/contexts/content-format.md",
-        "local/contexts/tags.md"
+        "meta/conventions/content-format.md",
+        "meta/conventions/tags.md"
       ],
       "note": "tags.md에 태그를 추가·개명·제거하면 content-format.md의 태그 규칙·예시를, 반대로 규칙을 바꾸면 tags.md를 함께 점검한다 (content-format가 tags.md를 공식 목록으로 참조)."
     },
     {
       "name": "문서 구조 룰 ↔ validate 린터",
       "files": [
-        "local/contexts/document-structure.md",
-        "local/contexts/content-format.md",
-        "local/contexts/file-placement.md",
+        "meta/conventions/document-structure.md",
+        "meta/conventions/content-format.md",
+        "meta/conventions/file-placement.md",
         ".claude/skills/validate/SKILL.md",
         "scripts/validate-lint.mts"
       ],
