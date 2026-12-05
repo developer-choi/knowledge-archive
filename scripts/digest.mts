@@ -273,7 +273,7 @@ function readStdinJson(what: string): unknown {
 
 // 해설 양식은 explanation-guide.md에서 그때그때 잘라 붙인다. 옮겨 적으면 가이드가 바뀔 때 조용히 어긋난다.
 // 자를 자리의 헤딩이 바뀌면 여기서 실패한다.
-const EXPLANATION_GUIDE_PATH = path.resolve(import.meta.dirname, '..', 'local', 'contexts', 'explanation-guide.md');
+const EXPLANATION_GUIDE_PATH = path.resolve(import.meta.dirname, '..', 'meta', 'conventions', 'explanation-guide.md');
 const GLOSS_SCHEMA_PATH = path.resolve(import.meta.dirname, 'digest-gloss.schema.json');
 const ASK_LLM_PATH = path.join(os.homedir(), 'WebstormProjects', 'main', 'ai-contexts', 'plugins', 'ac', 'contexts', 'ask-llm.mjs');
 
