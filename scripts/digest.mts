@@ -34,6 +34,7 @@
  *   J
  *   npm run --silent digest -- selections <slug>   # 회차별 URL·문장·판정. 선택 안 받은 회차가 있으면 exit 1
  *   npm run --silent digest -- skip <slug> <회차>   # 선택을 받지 못하는 회차를 OFF 후보에서 뺀다
+ *   npm run --silent digest -- fill <slug> <explained 파일>   # `<!-- card r<회차>:<문장 번호> -->` 자리를 그 카드의 인용·의역·영단어 해설로 바꾼다. 못 바꾼 자리가 있으면 exit 1
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -254,6 +255,9 @@ interface RoundRecord {
   notes?: (string | null)[];
   // 페이지를 못 띄웠거나 사용자가 건너뛴 회차. 선택이 없어도 OFF를 막지 않는다.
   skipped?: boolean;
+  // Gemini가 만든 카드의 의역·영단어 해설(문장 순서). OFF explained 본문을 fill이 이것으로 채운다.
+  // --by-main 회차는 메인이 대화에서 채워 스크립트에 없다.
+  cards?: Omit<GlossCard, 'src'>[];
 }
 
 const roundsFile = (slug: string) => path.join(os.tmpdir(), `ka-digest-${slug}-rounds.json`);
@@ -295,9 +299,11 @@ function glossPrompt(sentences: string[]): string {
 
 카드 칸:
 - src: 받은 문장을 한 글자도 바꾸지 않고 그대로
-- ko: 한글 의역. 긴 문장은 아래 「끊는 기준」대로 쪼개 조각마다 <p>…</p>로 나눈다. 굵게·코드는 <strong>·<code>로 쓴다
+- pieces: src를 아래 「끊는 기준」대로 끊은 원문 조각을 순서대로. 조각은 src의 글자를 그대로 옮기고, 이어 붙이면 src가 된다. 짧은 문장은 조각 하나
+- ko: 한글 의역. pieces의 조각마다 <p>…</p> 하나씩, 같은 순서로 쓴다(<p> 수 = 조각 수). 굵게·코드는 <strong>·<code>로 쓴다
 - words: 그 문장의 중요 영단어와 이 문장에서의 의미. 사전 뜻을 외우게 하지 말고 왜 그 단어가 쓰였는지 짚는다
 - 원문에 없는 내용을 덧붙이지 않는다
+- ko·words·summary는 평서체("~다")로 쓴다
 
 깊이:
 - 개념·정의·실무 함의가 있는 문장은 위를 모두 채운다
@@ -323,6 +329,8 @@ ${JSON.stringify(sentences, null, 2)}
 
 interface GlossCard {
   src: string;
+  // src를 끊은 원문 조각. ko의 <p>와 하나씩 짝이 된다. fill이 조각마다 인용을 나눈다.
+  pieces: string[];
   ko: string;
   words: { word: string; meaning: string }[];
 }
@@ -378,7 +386,7 @@ function gloss(slug: string, url: string, byMain: boolean): void {
   if (typeof summary !== 'string' || !summary.trim()) geminiFail('Gemini가 단락 요약(summary)을 비워 보냈다.');
 
   const round = rounds.length + 1;
-  rounds.push({ round, url, sentences });
+  rounds.push({ round, url, sentences, cards: cards.map(({ pieces, ko, words }) => ({ pieces, ko, words })) });
   fs.writeFileSync(roundsFile(slug), JSON.stringify(rounds, null, 2));
 
   const result = cards.map((card, index) => ({
@@ -475,14 +483,104 @@ function selections(slug: string): void {
       `그 회차 페이지가 없거나 사용자가 건너뛰겠다고 하면 \`npm run --silent digest -- skip ${slug} <회차>\`로 표시하고 다시 실행한다.`);
   }
   console.log(JSON.stringify(rounds.map(({ round, url, sentences, verdicts, aiVerdicts, notes }) => ({
-    round, url, sentences: sentences.map((src, index) => ({ src, verdict: verdicts![index], ai: aiVerdicts?.[index] ?? null, note: notes?.[index] ?? null })),
+    // card: OFF explained 본문에 그대로 옮겨 적을 fill 자리 표시. 메인이 번호를 세다 틀리지 않게 여기서 낸다.
+    round, url, sentences: sentences.map((src, index) => ({ src, verdict: verdicts![index], ai: aiVerdicts?.[index] ?? null, note: notes?.[index] ?? null, card: `<!-- card r${round}:${index + 1} -->` })),
   })), null, 2));
+}
+
+// ---------------------------------------------------------------- OFF explained 본문: fill
+//
+// 메인이 explained 본문 자리에 `<!-- card r<회차>:<문장 번호> -->`만 적으면, 그 회차 카드로 [인용 → 의역 → 영단어 해설]
+// 블록을 파일 안에서 바꿔 넣는다. 블록을 stdout으로 내 메인이 옮겨 적게 하면 메인 출력이 줄지 않는다.
+const CARD_MARK = /^<!-- card r(\d+):(\d+) -->[ \t]*$/gm;
+
+// 카드는 페이지용 HTML(<p>·<strong>·<code>)이다. explained는 마크다운이라 바꾸고, 다른 태그는 걷는다.
+const cardHtmlToMarkdown = (html: string) =>
+  html
+    .replace(/<strong>([\s\S]*?)<\/strong>/g, '**$1**')
+    .replace(/<code>([\s\S]*?)<\/code>/g, '`$1`')
+    .replace(/<\/p>\s*<p>/g, '\n\n')
+    .replace(/<\/?[a-z][^>]*>/gi, '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .trim();
+
+const paragraphsOf = (html: string) => {
+  const found = [...html.matchAll(/<p>([\s\S]*?)<\/p>/g)].map((match) => match[1]);
+  return found.length ? found : [html];
+};
+
+// 조각마다 [`>` 조각 → 그 조각의 의역 → 그 조각에 든 영단어] 블록을 만든다.
+// 조각이 원문을 그대로 나눈 것이 아니거나 의역 <p> 수와 어긋나면 문장 하나를 한 블록으로 낸다.
+function cardBlocks(src: string, card: NonNullable<RoundRecord['cards']>[number]): string[] {
+  // 빈 단어·뜻은 `- ****:` 줄이 되고, 빈 단어는 모든 조각에 걸리므로 거른다.
+  const words = card.words
+    .map(({ word, meaning }) => ({ word: cardHtmlToMarkdown(word), meaning: cardHtmlToMarkdown(meaning) }))
+    .filter(({ word, meaning }) => word && meaning);
+  // 코드블록 문장처럼 여러 줄인 원문은 줄마다 `>`를 붙여야 인용 밖으로 새지 않는다.
+  const block = (quote: string, ko: string, own: typeof words) =>
+    [quote.split('\n').map((line) => `> ${line}`.trimEnd()).join('\n'), '', ko, ...(own.length ? ['', own.map(({ word, meaning }) => `- **${word}**: ${meaning}`).join('\n')] : [])].join('\n');
+  const pieces = card.pieces ?? [];
+  const paragraphs = paragraphsOf(card.ko);
+  const squash = (value: string) => normalize(value).replace(/\s+/g, '');
+  if (pieces.length < 2 || pieces.length !== paragraphs.length || squash(pieces.join('')) !== squash(src)) {
+    return [block(src, cardHtmlToMarkdown(card.ko), words)];
+  }
+  // 영단어는 그 단어가 낱말로 든 첫 조각에 붙인다(with 안의 it처럼 낱말 일부에 걸리지 않게).
+  // 낱말로 든 조각이 없으면 글자로 든 첫 조각(cached ↔ cache), 그것도 없으면 마지막 조각에 붙인다.
+  const owner = words.map(({ word }) => {
+    const needle = normalize(word).toLowerCase();
+    const bounded = new RegExp(`(?<![a-z0-9])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`);
+    const lowered = pieces.map((piece) => normalize(piece).toLowerCase());
+    const index = [lowered.findIndex((piece) => bounded.test(piece)), lowered.findIndex((piece) => piece.includes(needle))].find((found) => found !== -1);
+    return index ?? pieces.length - 1;
+  });
+  return pieces.map((piece, index) =>
+    block(piece.trim(), cardHtmlToMarkdown(paragraphs[index]), words.filter((_, wordIndex) => owner[wordIndex] === index)),
+  );
+}
+
+function fill(slug: string, file: string): void {
+  if (!fs.existsSync(file)) fail(`explained 파일이 없다: ${file}`);
+  const rounds = readRounds(slug);
+  const left: string[] = [];
+  let filled = 0;
+  const original = fs.readFileSync(file, 'utf8');
+  const crlf = original.includes('\r\n');
+  // 줄 첫 칸에 단독으로 있지 않은 자리 표시(불릿·`>` 안, 문장 끝)는 블록으로 바꾸면 목록·인용이 깨지므로 채우지 않고 알린다.
+  for (const line of original.split(/\r?\n/)) {
+    if (/<!--\s*card\b/.test(line) && !new RegExp(CARD_MARK.source).test(line)) {
+      left.push(`${line.trim()} — 자리 표시가 줄 첫 칸에 단독으로 있지 않다. 앞뒤를 빈 줄로 띄운 한 줄로 옮긴 뒤 fill을 다시 실행한다`);
+    }
+  }
+  const text = original.replace(CARD_MARK, (mark, roundText: string, indexText: string) => {
+    const record = rounds.find((candidate) => candidate.round === Number(roundText));
+    const index = Number(indexText) - 1;
+    const src = record?.sentences[index];
+    const card = record?.cards?.[index];
+    if (!src) {
+      left.push(`${mark.trim()} — ${roundText}회차 ${indexText}번째 문장이 회차 기록에 없다. selections로 번호를 다시 세어 자리 표시를 고친 뒤 fill을 다시 실행한다`);
+      return mark;
+    }
+    if (!card) {
+      left.push(`${mark.trim()} — 카드 없음(--by-main 회차). 이 자리를 이 문장의 인용·의역·영단어 해설로 직접 바꾼다(양식: meta/conventions/explanation-guide.md "본문"): ${src}`);
+      return mark;
+    }
+    filled += 1;
+    const block = cardBlocks(src, card).join('\n\n');
+    // 파일이 CRLF면 넣는 블록도 CRLF로 맞춘다. 한 파일에 줄바꿈이 섞이지 않게.
+    return crlf ? block.replace(/\n/g, '\r\n') : block;
+  });
+  fs.writeFileSync(file, text);
+  console.log(`카드로 채운 자리 ${filled}개`);
+  if (left.length) {
+    fail(`남은 자리 표시 ${left.length}개. 채운 자리는 파일에 들어갔다. 남은 자리마다 붙은 안내대로 처리한다.\n${left.join('\n')}`);
+  }
 }
 
 // ---------------------------------------------------------------- 진입점
 
 const [cmd, arg, sourceUrl] = process.argv.slice(2);
-if (!cmd || !arg) fail('Usage: digest <slug|refs|page|concepts|has|image|reset|append|read|gloss|select|selections|skip> <URL|slug> [URL|회차]');
+if (!cmd || !arg) fail('Usage: digest <slug|refs|page|concepts|has|image|reset|append|read|gloss|select|selections|skip|fill> <URL|slug> [URL|회차]');
 const LOG = () => path.join(os.tmpdir(), `ka-digest-${arg}-questions.md`);
 const needSlug = () => {
   if (!/^[a-z0-9-]+$/.test(arg)) fail(`slug는 소문자·숫자·하이픈만 쓴다: ${arg}`);
@@ -543,6 +641,11 @@ switch (cmd) {
     needSlug();
     if (!sourceUrl || sourceUrl.startsWith('--')) fail('Usage: digest gloss <slug> <이 단락의 출처 URL> [--by-main] <<\'S\' ["문장1", ...] S');
     gloss(arg, sourceUrl, process.argv.includes('--by-main'));
+    break;
+  case 'fill':
+    needSlug();
+    if (!sourceUrl) fail('Usage: digest fill <slug> <explained 파일>');
+    fill(arg, sourceUrl);
     break;
   case 'select':
     needSlug();

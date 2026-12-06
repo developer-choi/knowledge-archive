@@ -89,7 +89,7 @@ ON에서 겹침 목록에 오른 파일마다 아래 셋 중 하나로 정해 �
    - 확정된 질문 목록 (OA 원문 포함)
    - 질문별 사용자 오해·막힌 지점·재설명: `npm run --silent digest -- read <slug>`로 질문 로그를 읽어, 세션 맥락 표현 없이 **사실만** 반영
    - 질문 로그 중 확정 질문과 짝이 안 되는 줄은 이 순서로 처리한다: 이번에 손대지 않은 기존 질문을 가리키면 그 explained 섹션에 **덧붙이기만** 하고, 그것도 아니면 가장 가까운 확정 질문의 해설에 붙인다. 어디에도 붙일 곳이 없으면 쓰기 전에 사용자에게 목록으로 알려, 사용자가 선택한 질문에 붙이거나 버린다
-   - 통째로 교체할 섹션: OFF 1단계에서 OA를 채우거나 보충한 질문, 다시 쓰거나 갈아끼운 질문
+   - 통째로 교체할 섹션: OFF 1단계에서 OA를 채우거나 보충한 질문, 다시 쓰거나 교체한 질문
    - 1단계 "1. 후보 취합"에서 묶어둔 **해설** 문장(원문 인용·한글 의역)과 통찰
    - 1단계 "4. 재료를 기존 Q&A에 붙일지 판정"에서 explained로 보낸 비공식 보충
    - 데모·이미지 자산 경로 (있으면): `assets/<rel>/`에서 explained 본문으로 상대 경로 링크
@@ -97,8 +97,13 @@ ON에서 겹침 목록에 오른 파일마다 아래 셋 중 하나로 정해 �
    - 적용 규칙: [explanation-guide.md](../../../meta/conventions/explanation-guide.md), 섹션 골격은 [explained/ 파일 구조](../../../meta/conventions/document-structure.md#explained-파일-구조)
 
    **작성법:** 교체할 섹션만 교체하고, 덧붙이기로 한 내용은 기존 섹션 본문에 녹여 붙이며(`## 오해 교정` 같은 별도 섹션을 만들지 않는다), 나머지 섹션은 보존한다. 출처·작성 시점은 경로·H1·git 이력으로 알 수 있으니 frontmatter 등 메타데이터를 박지 않는다.
+
+   **본문의 원문 인용·의역·영단어 해설은 루프 카드로 채운다.**
+   - 블록이 놓일 자리에 그 문장의 `selections` 출력 `card` 값 한 줄만 적는다
+   - 다 적은 뒤 `npm run --silent digest -- fill <slug> <explained 파일>`을 돌려 자리를 채운다
+   - 직접 작성하는 것은 도입·종합, 순서를 바꾼 블록 사이의 연결 한 줄, 질문에 맞춘 보충(코드 예시·다이어그램·카드가 짚지 못한 점)이다
 3. **explained 표현 검사**: 2에서 쓴 파일에 아래 둘을 돌려, 걸린 줄 중 2에서 쓰거나 교체한 섹션 안의 줄만 고친다.
-   - `node ~/.claude/skills/write-doc/scripts/score.mjs <파일>`
+   - `node ~/WebstormProjects/main/ai-contexts/plugins/ac/skills/write-doc/scripts/score.mjs <파일>`
    - `node ~/.ai-contexts/check-wording.mjs --report <파일>`
    - score.mjs의 "습니다체 휴리스틱" 항목은 고치지 않는다. explained는 "~다"체로 작성한다.
    - `>` 블록쿼트로 인용된 영어 원문은 손대지 않는다 ([본문](../../../meta/conventions/explanation-guide.md#본문)의 원문 인용).
