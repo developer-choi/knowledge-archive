@@ -35,6 +35,12 @@
  *   npm run --silent digest -- selections <slug>   # 회차별 URL·문장·판정. 선택 안 받은 회차가 있으면 exit 1
  *   npm run --silent digest -- skip <slug> <회차>   # 선택을 받지 못하는 회차를 OFF 후보에서 뺀다
  *   npm run --silent digest -- fill <slug> <explained 파일>   # `<!-- card r<회차>:<문장 번호> -->` 자리를 그 카드의 인용·의역·영단어 해설로 바꾼다. 못 바꾼 자리가 있으면 exit 1
+ *   npm run --silent digest -- draft <slug> [--include r1:3] [--exclude r2:1] [--model <모델>] <<'MEMO'   # Gemini 질문 초안을 tmp에 두고, 질문마다 id·묶음·질문·근거 원문을 낸다
+ *   <메인 메모: 질문 후보로 정한 통찰. 없으면 빈 메모>   # --include: 저장이 아니어도 재료에 넣을 문장, --exclude: 저장이어도 재료에서 뺄 문장
+ *   MEMO
+ *   npm run --silent digest -- proposal <slug> <<'FIX'   # 초안에 거른 결과를 적용하고 카드 의역을 채운 제안 파일을 tmp에 써 경로를 낸다
+ *   { "drop": [...], "edit": { "<id>": { "question": "…" } } }    # 또는 메인이 쓴 초안 { "questions": [...] }(앞 초안이 있으면 그 뒤 번호로 새로 매긴다)
+ *   FIX
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -577,10 +583,249 @@ function fill(slug: string, file: string): void {
   }
 }
 
+// ---------------------------------------------------------------- OFF 질문 제안: draft·proposal
+//
+// draft: 질문 초안(질문 문장·요지·제안 이유·핵심/선택 나눔)을 Gemini에 받아 tmp에 둔다.
+// proposal: 초안에 메인이 거른 결과를 적용하고, 한글 해설의 원문 번역 자리를 그 문장의 루프 카드 의역으로 채운 제안 파일을 tmp에 쓴다.
+// 제안을 채팅에 옮겨 적으면 메인 출력이 줄지 않으므로, 사용자는 이 파일을 열어 보고 메인은 채팅에 경로와 승인 질문만 낸다.
+interface DraftQuestion {
+  id: string;
+  parent: string;
+  question: string;
+  gist: string;
+  reason: string;
+  group: 'CORE' | 'OPTIONAL';
+  sources: string[];
+}
+
+const proposalFile = (slug: string) => path.join(os.tmpdir(), `ka-digest-${slug}-proposal.md`);
+const draftFile = (slug: string) => path.join(os.tmpdir(), `ka-digest-${slug}-draft.json`);
+const SOURCE_REF = /^r(\d+):(\d+)$/;
+const DRAFT_SCHEMA_PATH = path.resolve(import.meta.dirname, 'digest-draft.schema.json');
+const QUESTION_PROPOSAL_PATH = path.resolve(import.meta.dirname, '..', '.claude', 'skills', 'digest', 'question-proposal.md');
+const CONTENT_FORMAT_PATH = path.resolve(import.meta.dirname, '..', 'meta', 'conventions', 'content-format.md');
+
+// 28차 벤치(backlog archives/research/gemini-bench/benches/ka-digest/insight.md)에서 Gemini가 Opus와 블라인드로 비긴 프롬프트다.
+// 그 벤치에 없던 것은 메인 메모(OFF 1단계 4 판정·통찰 원문 번호)와 질문 로그뿐이다. 지시를 고치면 그 벤치로 다시 잰다.
+function draftPrompt(slug: string, memo: string, include: Set<string>, exclude: Set<string>): string {
+  const rounds = readRounds(slug);
+  // --include로 받은 문장은 저장이 아니어도 재료에 넣는다(해설 과정의 통찰을 질문으로 쓰는 경우).
+  // --exclude로 받은 문장은 저장이어도 뺀다(기존 질문을 채우기로 해 새 질문을 만들면 안 되는 경우).
+  const material = rounds
+    .filter((record) => !record.skipped)
+    .map((record) => {
+      const lines = record.sentences
+        .map((src, index) => ({ ref: `r${record.round}:${index + 1}`, src, verdict: record.verdicts?.[index] }))
+        .filter(({ ref, verdict }) => !exclude.has(ref) && (verdict === 'save' || include.has(ref)))
+        .map(({ ref, src, verdict }) => `[${ref}]${verdict === 'save' ? '' : ` (순회 중 ${verdict === 'explain' ? '해설' : '버림'})`}\n${src}`);
+      return lines.length ? `### ${record.round}회차: ${record.url}\n\n${lines.join('\n\n')}` : '';
+    })
+    .filter(Boolean)
+    .join('\n\n');
+  if (!material) fail('저장 문장이 없다. selections로 save가 있는지 본다');
+  const log = fs.existsSync(LOG()) ? fs.readFileSync(LOG(), 'utf8').trim() : '';
+  const contentFormat = fs.readFileSync(CONTENT_FORMAT_PATH, 'utf8');
+  const start = contentFormat.indexOf('### 질문 생성');
+  const end = contentFormat.indexOf('## 3. Answer', start);
+  if (start === -1 || end === -1) fail('content-format.md에서 「### 질문 생성」~「## 3. Answer」 구간을 못 찾았다. 헤딩이 바뀌었으면 digest.mts의 draftPrompt를 맞춘다');
+  return `너는 사용자의 학습 노트(knowledge archive)에 저장할 면접형 질문을 제안하는 초안을 쓴다.
+사용자는 웹 프론트엔드 개발자다. 사용자는 공식 문서를 문장 단위로 읽으며 아래 "저장 문장"을 골라 두었다.
+저장 문장은 질문의 Official Answer(공식 문서 원문을 그대로 옮긴 답)가 된다. 질문은 이 저장 문장만으로 답할 수 있어야 한다.
+
+아래 "질문 제안 규칙"과 "질문 유형"을 따라 질문을 만들어라. "메인 메모"가 있으면 그 판정·지시를 따른다.
+
+출력 칸:
+- id: q1, q2 … 순서대로
+- parent: 꼬리질문이면 부모 질문의 id, 톱레벨이면 빈 문자열
+- question: 저장될 한글 질문 문장
+- gist: 한글 해설 중 "요지". 답의 핵심을 한글로 2~3문장. 원문 번역은 따로 붙이므로 번역하지 말고 요지만 쓴다
+- reason: 제안 이유 한 줄
+- group: 핵심이면 "CORE", "선택" 묶음이면 "OPTIONAL"
+- sources: 이 질문의 Official Answer가 될 저장 문장 번호 목록(예: ["r1:1","r1:2"])
+
+배열 순서가 제안 순서다. gist·reason은 평서체("~다")로 쓴다.
+
+## 메인 메모
+
+${memo.trim() || '(없음) 기존 노트에 맞닿는 질문은 없다. 모든 질문을 새로 만든다.'}
+
+## 질문 제안 규칙
+
+${fs.readFileSync(QUESTION_PROPOSAL_PATH, 'utf8')}
+
+## 질문 유형 (위 규칙이 가리키는 content-format.md 절)
+
+${contentFormat.slice(start, end).trim()}
+
+## 사용자가 루프 중 헷갈린 지점 (질문 로그: 대상 | 헷갈린 점 | 풀어준 방법)
+
+${log || '(없음)'}
+
+## 저장 문장
+
+${material}
+`;
+}
+
+function draft(slug: string, model: string | undefined, include: string[], exclude: string[]): void {
+  const rounds = readRounds(slug);
+  const bad = [...include, ...exclude].filter((ref) => {
+    const match = SOURCE_REF.exec(ref);
+    return !match || !rounds.find((record) => record.round === Number(match[1]))?.sentences[Number(match[2]) - 1];
+  });
+  if (bad.length) fail(`--include·--exclude의 ${bad.join(', ')}가 회차 기록에 없다. selections의 card 값에서 r<회차>:<문장 번호>를 옮긴다`);
+  // 메모는 비어도 된다. 기존 질문과 맞닿은 재료가 없고 반려도 없으면 메인이 적을 것이 없다.
+  const memo = fs.readFileSync(0, 'utf8');
+  const askLlm = spawnSync(process.execPath, [ASK_LLM_PATH, '--vendor', 'gemini', ...(model ? ['--model', model] : []), '--schema', DRAFT_SCHEMA_PATH, '--timeout', '400', '-'], {
+    input: draftPrompt(slug, memo, new Set(include), new Set(exclude)),
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const geminiFail = (reason: string): never =>
+    fail(`${reason}\n[Gemini 실패] 위 사유 안의 "멈춘다" 지시 대신 이 줄을 따른다. 위 사유를 사용자에게 보이고, 이번 제안만 메인이 질문 초안을 쓸지 묻는다(묻지 않고 쓰면 사용자는 Gemini가 사용되지 않은 것도, Claude 한도가 사용된 것도 모른다). 승인하면 question-proposal.md 규칙대로 초안 JSON({ questions: [...] }, 칸은 scripts/digest-draft.schema.json)을 써서 proposal에 stdin으로 넘긴다. 거절하면 Gemini를 다시 호출하지 않고 사용자의 다음 지시를 기다린다.`);
+  if (askLlm.status !== 0) geminiFail(askLlm.stderr.trim() || `ask-llm이 종료코드 ${askLlm.status}로 끝났다`);
+  let questions: DraftQuestion[] = [];
+  try {
+    ({ questions } = JSON.parse(askLlm.stdout));
+  } catch {
+    geminiFail(`Gemini 답이 JSON이 아니다: ${askLlm.stdout.slice(0, 500)}`);
+  }
+  if (!Array.isArray(questions) || !questions.length) geminiFail('Gemini가 질문을 하나도 보내지 않았다.');
+  fs.writeFileSync(draftFile(slug), JSON.stringify({ questions }, null, 2));
+  // 메인이 거를 재료: 질문마다 id·묶음·꼬리·질문 문장과 그 Official Answer가 될 원문. 요지·이유는 파일에만 둔다.
+  const srcOf = (ref: string) => {
+    const match = SOURCE_REF.exec(ref);
+    return (match && rounds.find((record) => record.round === Number(match[1]))?.sentences[Number(match[2]) - 1]) ?? `(회차 기록에 없음: ${ref})`;
+  };
+  for (const q of questions) {
+    console.log(`${q.id} [${q.group}]${q.parent ? ` ${q.parent}의 꼬리` : ''} ${q.question}`);
+    for (const ref of q.sources ?? []) console.log(`    ${ref}: ${srcOf(ref)}`);
+  }
+  console.error(`초안 ${questions.length}개: ${draftFile(slug)}`);
+}
+
+interface DraftFix {
+  drop?: string[];
+  edit?: Record<string, Partial<Omit<DraftQuestion, 'id'>>>;
+}
+
+function proposal(slug: string): void {
+  const input = readStdinJson('초안 고침 JSON({ drop?, edit? }) 또는 메인이 쓴 초안 JSON({ questions })') as DraftFix & { questions?: DraftQuestion[] };
+  let questions: DraftQuestion[] | undefined;
+  // 앞 초안에 있던 id. 반려 뒤 다시 낸 질문이 그 id를 부모로 가리킬 수 있다.
+  let earlier = new Set<string>();
+  // 메인이 쓴 초안은 검증을 통과한 뒤에만 초안 파일에 남긴다. 실패한 입력이 남으면 다음 번호 매기기가 어긋난다.
+  let draftToSave: DraftQuestion[] | undefined;
+  if (input.questions) {
+    // [Gemini 실패] 뒤 사용자가 승인해 메인이 쓴 초안, 또는 반려된 질문만 다시 낸 초안
+    if (input.drop || input.edit) fail('questions와 drop·edit을 함께 넘겼다. 메인이 쓴 초안이면 questions만, Gemini 초안을 고치는 것이면 drop·edit만 넘긴다');
+    if (!Array.isArray(input.questions)) fail('questions가 배열이 아니다');
+    questions = input.questions;
+    if (fs.existsSync(draftFile(slug))) {
+      // 다시 낸 질문은 앞 초안 뒤 번호로 새로 매긴다. 같은 id가 두 번 쓰이면 사용자가 승인한 질문과 섞인다.
+      const before = (JSON.parse(fs.readFileSync(draftFile(slug), 'utf8')) as { questions: DraftQuestion[] }).questions;
+      earlier = new Set(before.map((q) => q.id));
+      // 새 질문 id가 앞 초안 id와 같으면 parent가 승인한 질문을 가리키는지 새 질문을 가리키는지 가릴 수 없다.
+      const clash = questions.filter((q) => earlier.has(q.id)).map((q) => q.id);
+      if (clash.length) fail(`앞 초안에 있는 id: ${clash.join(', ')}. 새 질문 id는 n1·n2처럼 앞 초안에 없는 값으로 적는다(스크립트가 q 번호로 다시 매긴다)`);
+      let next = Math.max(0, ...before.map((q) => Number(/^q(\d+)$/.exec(q.id)?.[1] ?? 0))) + 1;
+      const renamed = new Map(questions.map((q) => [q.id, `q${next++}`]));
+      questions = questions.map((q) => ({ ...q, id: renamed.get(q.id)!, parent: renamed.get(q.parent) ?? q.parent }));
+      draftToSave = [...before, ...questions];
+    } else {
+      draftToSave = questions;
+    }
+  } else {
+    if (!fs.existsSync(draftFile(slug))) fail(`초안이 없다: ${draftFile(slug)}. draft를 먼저 실행한다`);
+    questions = (JSON.parse(fs.readFileSync(draftFile(slug), 'utf8')) as { questions: DraftQuestion[] }).questions;
+    const known = new Set(questions.map((q) => q.id));
+    const unknown = [...(input.drop ?? []), ...Object.keys(input.edit ?? {})].filter((id) => !known.has(id));
+    if (unknown.length) fail(`초안에 없는 id: ${unknown.join(', ')}`);
+    const dropped = new Set(input.drop ?? []);
+    // 뺀 질문의 꼬리질문도 함께 뺀다. 부모 없이 남으면 위계가 깨진다.
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const q of questions) if (q.parent && dropped.has(q.parent) && !dropped.has(q.id)) { dropped.add(q.id); grew = true; }
+    }
+    questions = questions.filter((q) => !dropped.has(q.id)).map((q) => ({ ...q, ...(input.edit?.[q.id] ?? {}), id: q.id }));
+    // 거른 결과를 초안에 남긴다. 반려 뒤 {}로 다시 실행해도 뺀 질문이 되살아나지 않게 한다.
+    draftToSave = questions;
+    if (dropped.size) console.error(`뺀 질문: ${[...dropped].join(', ')}`);
+  }
+  if (!Array.isArray(questions) || !questions.length) fail('stdin의 questions가 비어 있지 않은 배열이어야 한다');
+  const rounds = readRounds(slug);
+  const ids = new Set<string>();
+  const problems: string[] = [];
+  for (const q of questions) {
+    const head = `${q.id ?? '(id 없음)'}`;
+    for (const key of ['id', 'question', 'gist', 'reason'] as const) if (typeof q[key] !== 'string' || !q[key].trim()) problems.push(`${head}: ${key}가 비었다`);
+    if (ids.has(q.id)) problems.push(`${head}: id가 겹친다`);
+    ids.add(q.id);
+    if (q.group !== 'CORE' && q.group !== 'OPTIONAL') problems.push(`${head}: group은 CORE·OPTIONAL 중 하나다 (받은 값: ${q.group})`);
+    if (!Array.isArray(q.sources)) problems.push(`${head}: sources가 배열이 아니다`);
+    for (const ref of q.sources ?? []) {
+      const match = SOURCE_REF.exec(ref);
+      const record = match && rounds.find((candidate) => candidate.round === Number(match[1]));
+      if (!match || !record?.sentences[Number(match[2]) - 1]) problems.push(`${head}: sources의 ${ref}가 회차 기록에 없다. selections의 card 값에서 r<회차>:<문장 번호>를 옮긴다`);
+    }
+  }
+  for (const q of questions) if (q.parent && !ids.has(q.parent) && !earlier.has(q.parent)) problems.push(`${q.id}: parent ${q.parent}가 초안에 없다`);
+  if (problems.length) fail(`질문 초안이 어긋났다. 고쳐 다시 실행한다.\n${problems.join('\n')}`);
+  if (draftToSave) fs.writeFileSync(draftFile(slug), JSON.stringify({ questions: draftToSave }, null, 2));
+
+  // 메인이 이어서 할 일. 제안 파일을 다 쓴 뒤 stderr로 알린다.
+  const noCard = new Set<string>();
+  const flagged = new Set<string>();
+  const translation = (ref: string, id: string): string => {
+    const [, roundText, indexText] = SOURCE_REF.exec(ref)!;
+    const record = rounds.find((candidate) => candidate.round === Number(roundText))!;
+    const index = Number(indexText) - 1;
+    const card = record.cards?.[index];
+    const verdict = record.verdicts?.[index];
+    // 순회 중 저장이 아니었던 문장을 질문에 쓰면 question-proposal.md 「필터링」대로 사용자에게 알려야 한다. 메인이 대조하지 않게 여기서 표시한다.
+    const flag = verdict && verdict !== 'save' ? ` ⚠ 순회 중 ${verdict === 'explain' ? '해설' : '버림'}로 선택한 문장` : '';
+    // 카드 의역은 원문 조각마다 <p>로 나뉘어 있다. 제안에는 인용이 없어 조각 경계가 의미 없으니 한 문단으로 잇는다.
+    if (flag) flagged.add(id);
+    if (!card?.ko) noCard.add(id);
+    const body = card?.ko ? cardHtmlToMarkdown(card.ko).replace(/\n\n/g, ' ') : `(카드 없음: 원문) ${record.sentences[index]}`;
+    return `${body}\n\n<sub>${ref}${flag}</sub>`;
+  };
+
+  const byId = new Map(questions.map((q) => [q.id, q]));
+  const lines: string[] = [`# 질문 제안: ${slug}`, ''];
+  const rendered = new Set<string>();
+  const render = (q: DraftQuestion, depth: number, group: DraftQuestion['group']) => {
+    rendered.add(q.id);
+    const parent = q.parent ? byId.get(q.parent) : undefined;
+    // 부모와 묶음이 다르거나 앞 제안에 있던 질문의 꼬리는 자기 묶음에서 보이되, 누구의 꼬리인지 밝힌다.
+    const tail = q.parent && (!parent || parent.group !== q.group) ? ` (${q.parent}의 꼬리)` : '';
+    lines.push(`${'#'.repeat(Math.min(depth, 6))} ${q.id}. ${q.question}${tail}`, '', '**한글 해설**', '');
+    if (!q.sources.length) lines.push('[UNVERIFIED] 원문 없이 제안한 질문이다(Official Answer 없음)', '');
+    for (const ref of q.sources) lines.push(translation(ref, q.id), '');
+    lines.push(`요지: ${q.gist}`, '', `**제안 이유**: ${q.reason}`, '');
+    for (const child of questions.filter((candidate) => candidate.parent === q.id && candidate.group === group)) render(child, depth + 1, group);
+  };
+  for (const [group, title] of [['CORE', '핵심'], ['OPTIONAL', '선택']] as const) {
+    const roots = questions.filter((q) => q.group === group && (!q.parent || byId.get(q.parent)?.group !== group));
+    if (!roots.length) continue;
+    lines.push(`## ${title}`, '');
+    for (const q of roots) render(q, 3, group);
+  }
+  const lost = questions.filter((q) => !rendered.has(q.id)).map((q) => q.id);
+  if (lost.length) fail(`parent가 서로를 가리켜 제안에 못 넣은 질문이 있다: ${lost.join(', ')}. parent를 고쳐 다시 실행한다`);
+  fs.writeFileSync(proposalFile(slug), lines.join('\n'));
+  const core = questions.filter((q) => q.group === 'CORE').length;
+  console.log(proposalFile(slug));
+  console.error(`질문 ${questions.length}개 (핵심 ${core} · 선택 ${questions.length - core})`);
+  if (noCard.size) console.error(`카드 없는 원문: ${[...noCard].join(', ')}. 제안 파일의 (카드 없음: 원문) 자리를 메인이 의역으로 바꾼다. proposal을 다시 실행하면 파일이 새로 쓰이니 그때 다시 바꾼다`);
+  if (flagged.size) console.error(`⚠ 순회 중 저장이 아니었던 문장을 근거로 삼은 질문: ${[...flagged].join(', ')}. 승인 질문 때 사용자에게 알린다`);
+}
+
 // ---------------------------------------------------------------- 진입점
 
 const [cmd, arg, sourceUrl] = process.argv.slice(2);
-if (!cmd || !arg) fail('Usage: digest <slug|refs|page|concepts|has|image|reset|append|read|gloss|select|selections|skip|fill> <URL|slug> [URL|회차]');
+if (!cmd || !arg) fail('Usage: digest <slug|refs|page|concepts|has|image|reset|append|read|gloss|select|selections|skip|fill|draft|proposal> <URL|slug> [URL|회차]');
 const LOG = () => path.join(os.tmpdir(), `ka-digest-${arg}-questions.md`);
 const needSlug = () => {
   if (!/^[a-z0-9-]+$/.test(arg)) fail(`slug는 소문자·숫자·하이픈만 쓴다: ${arg}`);
@@ -646,6 +891,20 @@ switch (cmd) {
     needSlug();
     if (!sourceUrl) fail('Usage: digest fill <slug> <explained 파일>');
     fill(arg, sourceUrl);
+    break;
+  case 'draft': {
+    needSlug();
+    const modelIndex = process.argv.indexOf('--model');
+    const refsOf = (flag: string) => {
+      const index = process.argv.indexOf(flag);
+      return index === -1 ? [] : (process.argv[index + 1] ?? '').split(',').map((ref) => ref.trim()).filter(Boolean);
+    };
+    draft(arg, modelIndex === -1 ? undefined : process.argv[modelIndex + 1], refsOf('--include'), refsOf('--exclude'));
+    break;
+  }
+  case 'proposal':
+    needSlug();
+    proposal(arg);
     break;
   case 'select':
     needSlug();

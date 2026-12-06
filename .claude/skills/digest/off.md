@@ -14,7 +14,6 @@
 
 해설 과정에서 도출된 통찰(왜 이런 설계인가, 기존 방식과의 차이, 실무적 의미 등)도 질문 후보로 함께 검토한다.
 통찰에 대응하는 영어 원문을 Official Answer로, 통찰 자체는 OFF 2단계에서 생성하는 explained/ 섹션에 보충으로 기록한다.
-그 원문이 순회 중 **저장**이 아니었으면 [question-proposal.md](question-proposal.md)의 필터링 규칙대로 알리고 확인받는다.
 
 ### 2. 파일마다 어떻게 할지 정하기
 
@@ -60,7 +59,31 @@ ON에서 겹침 목록에 오른 파일마다 아래 셋 중 하나로 정해 �
 
 취합한 재료로 질문을 제안한다. 사용자가 제공한 내용의 범위 내에서만 Q&A를 작성한다.
 
-질문을 만들기 전에 [question-proposal.md](question-proposal.md)를 열어 그 규칙대로 만들고 제안한다.
+질문 초안(질문 문장·요지·제안 이유·핵심/**선택** 나눔)은 Claude 토큰을 줄이려고 Gemini가 [question-proposal.md](question-proposal.md) 규칙대로 작성한다. 메인은 Gemini가 모르는 맥락을 넘기고, 결과를 거른 뒤 제안한다.
+
+1. **초안 받기**: Gemini 답을 최대 400초 기다리니 셸 도구 timeout을 600000으로 준다.
+
+   ```bash
+   npm run --silent digest -- draft <slug> [--include r<회차>:<번호>,...] [--exclude r<회차>:<번호>,...] <<'MEMO'
+   위 1절에서 질문 후보로 정한 통찰(없으면 비운다)
+   MEMO
+   ```
+
+   - `--exclude`: 위 4절에서 기존 질문에 채우기로 한 문장. 새 질문이 되지 않게 재료에서 뺀다
+   - `--include`: 통찰의 원문인데 순회 중 저장이 아니었던 문장
+   - 실패하면 stderr의 `[Gemini 실패]` 줄대로 한다
+2. **거르기**: 질문과 원문을 맞대면 바로 보이는 위반(question-proposal.md "작성 원칙"의 답 키워드 노출, 리스트 암기, 코드 인라인)만 보고, 걸린 질문은 빼거나 질문 문장을 고친다.
+3. **제안 파일 만들기**: 거른 결과를 `proposal`에 넘기고, stderr가 알리는 후속 처리를 한다.
+
+   ```bash
+   npm run --silent digest -- proposal <slug> <<'FIX'
+   { "drop": ["q3"], "edit": { "q5": { "question": "고친 질문 문장" } } }
+   FIX
+   ```
+
+4. **채팅**: 제안 내용은 파일에 두고, 채팅에는 경로와 사용자가 판단할 것(거르며 바꾼 질문, ⚠ 질문, 4절에서 기존 질문에 채울 문장)과 승인 질문만 남긴다.
+
+반려된 질문만 다시 낼 때는 승인한 질문이 바뀌지 않게 Gemini를 다시 호출하지 않는다. 메인이 그 질문만 담은 초안(`{ "questions": [...] }`, 칸은 `scripts/digest-draft.schema.json`)을 `proposal`에 넘긴다.
 
 승인을 받을 때 이번에 만들거나 질문을 보충할 파일마다(`.sub.md` 제외) frontmatter `priority`도 묻는다. 값이 이미 있으면 유지할지 함께 묻는다. 값의 뜻은 [content-format.md](../../../meta/conventions/content-format.md)의 `priority`. 답한 값은 저장할 때 그대로 적는다.
 
