@@ -25,7 +25,7 @@
  *   <어떻게 풀어줬나>
  *   LOG
  *   npm run --silent digest -- read <slug>   # 로그가 없으면 exit 1
- *   npm run --silent digest -- gloss <slug> <URL> [--by-main] <<'S'   # 회차를 기록하고 Gemini 카드를 받는다 → {round, cards}
+ *   npm run --silent digest -- gloss <slug> <URL> [--by-main] <<'S'   # 회차를 기록하고 Gemini 카드·단락 요약을 받는다 → {round, cards, summary}
  *   ["문장1", "문장2"]                                              # --by-main: Gemini 없이 기록만, 빈 카드 + 작성 지시(prompt)
  *   S
  *   npm run --silent digest -- select <slug> <<'J'   # 페이지에서 복사한 선택 JSON을 그 회차에 붙인다
@@ -303,6 +303,9 @@ function glossPrompt(sentences: string[]): string {
 - 수사적 도입·전환·다음 절 예고 문장은 ko에 한 줄 의역만 쓰고 words는 빈 배열
 - 코드블록·삽화 캡션은 ko에 한 줄 설명만 쓰고 words는 빈 배열
 
+단락 요약(summary):
+- 카드와 별도로, 받은 문장 전체(한 단락)의 핵심을 비유와 함께 3줄 이내로 정리한다. 줄은 <p>…</p>로 나누고, 굵게·코드는 <strong>·<code>로 쓴다
+
 아래는 따라야 할 해설 양식이다. 「>」 블록쿼트 인용과 「- **단어**:」 표기는 카드에 쓰지 않는다(원문은 src, 단어는 words 칸에 넣는다).
 
 ${formatSection}
@@ -346,7 +349,7 @@ function gloss(slug: string, url: string, byMain: boolean): void {
     const round = rounds.length + 1;
     rounds.push({ round, url, sentences });
     fs.writeFileSync(roundsFile(slug), JSON.stringify(rounds, null, 2));
-    console.log(JSON.stringify({ round, cards: sentences.map((src) => ({ src, ko: '', words: [] })), prompt: glossPrompt(sentences) }));
+    console.log(JSON.stringify({ round, cards: sentences.map((src) => ({ src, ko: '', words: [] })), summary: '', prompt: glossPrompt(sentences) }));
     return;
   }
 
@@ -357,19 +360,21 @@ function gloss(slug: string, url: string, byMain: boolean): void {
   });
   // Gemini 쪽 실패에만 이 안내를 붙인다. 원문·회차 기록 실패와 갈라야, --by-main으로 다시 돌려도 같은 검사에 걸리는 일이 없다.
   const geminiFail = (reason: string): never =>
-    fail(`${reason}\n[Gemini 실패] 위 사유 안의 "멈춘다" 지시 대신 이 줄을 따른다. 위 사유를 사용자에게 보이고, 이번 회차만 메인이 의역·영단어 해설을 작성할지 묻는다(묻지 않고 작성하면 사용자는 Gemini가 사용되지 않은 것도, Claude 한도가 사용된 것도 모른다). 승인하면 같은 명령에 --by-main을 붙여 다시 실행하고, 출력된 prompt대로 빈 ko·words를 채운다. 거절하면 Gemini를 다시 호출하지 않고, 이 단락은 회차가 기록되지 않아 OFF 후보에서 빠진다고 알린 뒤 사용자의 다음 지시를 기다린다.`);
+    fail(`${reason}\n[Gemini 실패] 위 사유 안의 "멈춘다" 지시 대신 이 줄을 따른다. 위 사유를 사용자에게 보이고, 이번 회차만 메인이 의역·영단어 해설·단락 요약을 작성할지 묻는다(묻지 않고 작성하면 사용자는 Gemini가 사용되지 않은 것도, Claude 한도가 사용된 것도 모른다). 승인하면 같은 명령에 --by-main을 붙여 다시 실행하고, 출력된 prompt대로 빈 ko·words·summary를 채운다. 거절하면 Gemini를 다시 호출하지 않고, 이 단락은 회차가 기록되지 않아 OFF 후보에서 빠진다고 알린 뒤 사용자의 다음 지시를 기다린다.`);
   // ask-llm의 실패 사유는 그대로 넘긴다.
   if (askLlm.status !== 0) geminiFail(askLlm.stderr.trim() || `ask-llm이 종료코드 ${askLlm.status}로 끝났다`);
 
   let cards: GlossCard[] = [];
+  let summary = '';
   try {
-    cards = JSON.parse(askLlm.stdout).cards;
+    ({ cards, summary } = JSON.parse(askLlm.stdout));
   } catch {
     geminiFail(`Gemini 답이 JSON이 아니다: ${askLlm.stdout.slice(0, 500)}`);
   }
   if (!Array.isArray(cards) || cards.length !== sentences.length) {
     geminiFail(`Gemini가 문장 ${sentences.length}개에 카드 ${Array.isArray(cards) ? cards.length : 0}장을 보냈다.`);
   }
+  if (typeof summary !== 'string' || !summary.trim()) geminiFail('Gemini가 단락 요약(summary)을 비워 보냈다.');
 
   const round = rounds.length + 1;
   rounds.push({ round, url, sentences });
@@ -381,7 +386,7 @@ function gloss(slug: string, url: string, byMain: boolean): void {
     ko: card.ko,
     words: card.words,
   }));
-  console.log(JSON.stringify({ round, cards: result }));
+  console.log(JSON.stringify({ round, cards: result, summary }));
 }
 
 // 페이지에서 복사한 선택 JSON을 그 회차 기록에 붙인다. 어느 회차든 받으므로 늦게 붙여넣어도 빠지지 않는다.

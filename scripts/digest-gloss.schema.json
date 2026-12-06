@@ -22,7 +22,8 @@
         },
         "required": ["src", "ko", "words"]
       }
-    }
+    },
+    "summary": { "type": "string" }
   },
-  "required": ["cards"]
+  "required": ["cards", "summary"]
 }

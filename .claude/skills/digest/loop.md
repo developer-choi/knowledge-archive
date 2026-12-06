@@ -54,7 +54,7 @@ Official Answer는 원문 그대로여야 하므로, X 문장이 있으면 해�
 
 #### 의역·영단어 해설 받기
 
-2·3은 Gemini에 맡긴다. 메인이 작성하는 것은 `[Gemini 실패]` 줄대로 사용자가 승인한 회차뿐이다. 단락을 문장·코드블록 하나씩 나눈 JSON 배열로 넘긴다. `<URL>`은 0단계에서 이 단락을 대조한 URL이다.
+2·3과 단락 요약(`summary`)은 Gemini에 맡긴다. 메인이 작성하는 것은 `[Gemini 실패]` 줄대로 사용자가 승인한 회차뿐이다. 단락을 문장·코드블록 하나씩 나눈 JSON 배열로 넘긴다. `<URL>`은 0단계에서 이 단락을 대조한 URL이다.
 
 ```bash
 npm run --silent digest -- gloss <slug> <URL> <<'SENTENCES'
@@ -62,13 +62,9 @@ npm run --silent digest -- gloss <slug> <URL> <<'SENTENCES'
 SENTENCES
 ```
 
-`{ round, cards }`가 출력된다. 회차 번호와 카드의 `src`·`ko`·`words`를 그대로 스펙에 옮기고, 메인은 2의 근거를 `note`에 적고 4의 판정을 찍는다.
+`{ round, cards, summary }`가 출력된다. 회차 번호와 카드의 `src`·`ko`·`words`, `summary`를 그대로 스펙에 옮기고, 메인은 2의 근거를 `note`에 적고 4의 판정을 찍는다.
 
 원문 검사에서 실패하면 stderr의 처방대로 고쳐 다시 실행한다. Gemini 호출이 실패하면 stderr의 `[Gemini 실패]` 줄대로 한다.
-
-#### 단락 요약
-
-단락 전체의 핵심을 비유와 함께 3줄 이내로 정리해 스펙의 `summary`에 담는다.
 
 #### 페이지 만들기·열기
 
