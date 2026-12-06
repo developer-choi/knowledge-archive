@@ -12,6 +12,7 @@
     "build-page": "tsx scripts/build-page.mts",
     "digest": "tsx scripts/digest.mts",
     "validate-lint": "tsx scripts/validate-lint.mts",
+    "validate-dup-scope": "tsx scripts/validate-dup-scope.mts",
     "session-phrase-candidates": "tsx scripts/session-phrase-candidates.mts"
   },
   "devDependencies": {
