@@ -3,8 +3,8 @@
  *
  * Enforces the mechanically-decidable subset of the `validate` skill's checks
  * (grep / regex / structural). Judgment checks (OA language = English-original
- * vs Korean paraphrase, cross-file duplicate-explanation, Reference URL lookup)
- * stay in the validate skill (LLM). Rule definitions live in meta/conventions/*.md;
+ * vs Korean paraphrase, cross-file duplicate-explanation) stay in the validate
+ * skill (LLM); Reference URL lookup runs in scripts/validate-ref.mts. Rule definitions live in meta/conventions/*.md;
  * this script only ENFORCES them — each check cites its source rule.
  *
  * The authoritative check list is CHECK_REGISTRY below — adding a check means adding a registry

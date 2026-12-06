@@ -13,6 +13,7 @@
     "digest": "tsx scripts/digest.mts",
     "validate-lint": "tsx scripts/validate-lint.mts",
     "validate-dup-scope": "tsx scripts/validate-dup-scope.mts",
+    "validate-ref": "tsx scripts/validate-ref.mts",
     "session-phrase-candidates": "tsx scripts/session-phrase-candidates.mts"
   },
   "devDependencies": {
