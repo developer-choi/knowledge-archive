@@ -14,6 +14,7 @@
  *   npm run --silent digest -- slug <URL>
  *   npm run --silent digest -- refs <URL>     # 걸린 knowledge 파일 경로를 한 줄씩
  *   npm run --silent digest -- page <URL>     # 원문을 tmp에 저장. JS로 그리는 페이지라 본문이 없으면 exit 1
+ *   npm run --silent digest -- concepts <URL> [--timeout <초>]   # page로 받은 원문에서 Gemini가 뽑은 개념·태그를 tmp에 저장하고 stdout에 경로만 낸다
  *   npm run --silent digest -- has <URL> [--md] <<'P'    # 문장마다 O/X, X면 가장 가까운 원문 문장. 하나라도 X면 exit 1
  *   <붙여넣은 단락, 또는 --md로 knowledge의 OA 마크다운>
  *   P
@@ -389,6 +390,46 @@ function gloss(slug: string, url: string, byMain: boolean): void {
   console.log(JSON.stringify({ round, cards: result, summary }));
 }
 
+// ---------------------------------------------------------------- ON 겹침 탐색: concepts
+
+const conceptsFile = (slug: string) => path.join(os.tmpdir(), `ka-digest-${slug}-concepts.txt`);
+
+// 26차 벤치(backlog archives/research/gemini-bench/benches/ka-digest/insight.md)에서 Gemini가 Opus만큼 뽑은 지시다.
+// 앞 두 줄이 없던 회차에는 CDN 같은 일반 개념을 빠뜨려 겹치는 파일을 놓쳤다. 고치면 그 벤치로 다시 잰다.
+// Gemini가 실패해 메인이 대신 뽑을 때도 [Gemini 실패] 안내가 이 기준을 그대로 싣는다.
+const CONCEPT_CRITERIA = `- 헤더·지시어 같은 세부 용어뿐 아니라, 페이지에 나오는 일반 개념(예: CDN, 리버스 프록시, 서비스 워커)도 뽑는다
+- 검색 대상 문서가 한글이므로, 한글로 흔히 쓰는 말이 있는 개념은 영어 용어와 한글 용어를 함께 적는다(예: \`- Response header / 응답 헤더\`)`;
+
+// ON 3단계 「주제」 찾기에 넘길 개념·태그를 Gemini에 받아 tmp 파일에 둔다. 메인은 경로만 Explore에 넘겨, 목록을 직접 쓰지 않는다.
+function concepts(url: string, timeout: string | undefined): void {
+  const slug = toSlug(url);
+  const file = pageFile(slug);
+  if (!fs.existsSync(file)) fail(`원문이 없다: ${file}. 이 URL로 page를 먼저 실행한다.`);
+  const prompt = `아래는 개발 문서 페이지 한 장의 원문이다. 이 주제로 이미 정리해 둔 지식 문서(한글로 쓴 knowledge 폴더의 마크다운)를 찾을 때 검색어로 쓸, 페이지에 나오는 개념·태그를 빠짐없이 뽑는다.
+
+${CONCEPT_CRITERIA}
+
+도구를 쓰지 말고 바로 답한다. 한 줄에 하나씩 \`- \`로 시작해 적고, 그 밖의 말은 붙이지 않는다.
+
+--- 원문 ---
+${fs.readFileSync(file, 'utf8')}
+`;
+  const askLlm = spawnSync(process.execPath, [ASK_LLM_PATH, '--vendor', 'gemini', ...(timeout ? ['--timeout', timeout] : []), '-'], {
+    input: prompt,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const geminiFail = (reason: string): never =>
+    fail(`${reason}\n[Gemini 실패] 위 사유 안의 "멈춘다" 지시 대신 이 줄을 따른다. 위 사유를 사용자에게 보이고, 이번 페이지만 메인이 원문에서 개념·태그를 뽑아 Explore에 넘길지 묻는다(묻지 않고 뽑으면 사용자는 Gemini가 사용되지 않은 것도, Claude 한도가 사용된 것도 모른다). 승인하면 아래 기준대로 뽑는다. 거절하면 Gemini를 다시 호출하지 않고, 이 페이지는 주제 찾기 없이 URL·백로그 찾기만으로 겹침 목록을 낸다고 알린다.\n${CONCEPT_CRITERIA}`);
+  if (askLlm.status !== 0) geminiFail(askLlm.stderr.trim() || `ask-llm이 종료코드 ${askLlm.status}로 끝났다`);
+  const lines = askLlm.stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith('- ') && line.length > 2);
+  if (!lines.length) geminiFail(`Gemini 답에 \`- \`로 시작하는 개념·태그 줄이 없다: ${askLlm.stdout.slice(0, 500)}`);
+  fs.writeFileSync(conceptsFile(slug), `${lines.join('\n')}\n`);
+  // stdout에는 경로만 낸다 — 메인이 그대로 Explore에 넘긴다. 개수는 사람이 보라고 stderr로.
+  console.log(conceptsFile(slug));
+  console.error(`개념·태그 ${lines.length}개`);
+}
+
 // 페이지에서 복사한 선택 JSON을 그 회차 기록에 붙인다. 어느 회차든 받으므로 늦게 붙여넣어도 빠지지 않는다.
 function select(slug: string): void {
   const payload = readStdinJson('digest 페이지에서 복사한 선택 JSON') as {
@@ -441,7 +482,7 @@ function selections(slug: string): void {
 // ---------------------------------------------------------------- 진입점
 
 const [cmd, arg, sourceUrl] = process.argv.slice(2);
-if (!cmd || !arg) fail('Usage: digest <slug|refs|page|has|image|reset|append|read|gloss|select|selections|skip> <URL|slug> [URL|회차]');
+if (!cmd || !arg) fail('Usage: digest <slug|refs|page|concepts|has|image|reset|append|read|gloss|select|selections|skip> <URL|slug> [URL|회차]');
 const LOG = () => path.join(os.tmpdir(), `ka-digest-${arg}-questions.md`);
 const needSlug = () => {
   if (!/^[a-z0-9-]+$/.test(arg)) fail(`slug는 소문자·숫자·하이픈만 쓴다: ${arg}`);
@@ -488,6 +529,16 @@ switch (cmd) {
     if (!fs.existsSync(LOG())) fail(`질문 로그가 없다: ${LOG()}`);
     process.stdout.write(fs.readFileSync(LOG(), 'utf8'));
     break;
+  case 'concepts': {
+    const timeoutIndex = process.argv.indexOf('--timeout');
+    const timeout = timeoutIndex === -1 ? undefined : process.argv[timeoutIndex + 1];
+    // ask-llm이 받는 범위(1~580) 밖이면 여기서 막는다 — ask-llm까지 가면 입력 실수가 [Gemini 실패] 안내로 나간다.
+    if (timeoutIndex !== -1 && !(/^\d+$/.test(timeout ?? '') && Number(timeout) >= 1 && Number(timeout) <= 580)) {
+      fail('Usage: digest concepts <URL> [--timeout <1~580초>]');
+    }
+    concepts(arg, timeout);
+    break;
+  }
   case 'gloss':
     needSlug();
     if (!sourceUrl || sourceUrl.startsWith('--')) fail('Usage: digest gloss <slug> <이 단락의 출처 URL> [--by-main] <<\'S\' ["문장1", ...] S');
