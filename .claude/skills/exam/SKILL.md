@@ -19,28 +19,17 @@ argument-hint: [knowledge 파일 경로 또는 검색 키워드]
 
 ## Phase 1: 시험 HTML 생성
 
-### 출제 문항 추출
+출제 문항 추출(위 "출제 대상" 적용, 다이어그램 안내)은 `exam-sheet`가 knowledge·explained 파일에서 한다.
 
-knowledge 파일을 읽고 「출제 대상」대로 출제할 질문 목록을 확정한다.
-
-각 문항의 `explained/<rel>.md` 섹션에 다이어그램(fence 없는 코드블록)이 있으면 그 문항의 `diagramHint`를 켠다. 판별 기준은 explanation-guide의 [코드블록 fence 규칙](../../../meta/conventions/explanation-guide.md#코드블록-fence-규칙)이다.
-
-### HTML 생성 및 오픈
-
-1. 출제 문항을 스펙 JSON으로 적는다 — `{ title, questions: [{ title, diagramHint }] }`. `title`은 knowledge 파일명이다.
-2. 스펙을 heredoc으로 렌더러에 바로 넘겨 연다.
+1. 시험지를 만들어 연다.
 
    ```bash
-   npm run --silent build-page -- exam-sheet <<'SPEC_JSON' \
+   npm run --silent build-page -- exam-sheet --knowledge <knowledge 파일 경로> \
      | node "$HOME/WebstormProjects/main/ai-contexts/plugins/ac/contexts/local-html-roundtrip.mjs" open ka-exam - \
        --slug $(npm run --silent build-page -- exam-slug <knowledge 파일 경로>)
-   { ...스펙... }
-   SPEC_JSON
    ```
 
-   스펙을 Write 도구로 파일에 따로 만들지 않는다. 레포 안(특히 `.claude/` 하위)에 떨어지면 새 파일로 자동 staged되고, 지우려면 승인 프롬프트가 뜬다.
-
-3. 사용자에게 안내: "브라우저에서 시험지를 열었습니다. 답변 작성 후 **제출** 버튼을 누르고 **클립보드 복사**를 누른 뒤, 복사된 JSON을 여기에 그대로 붙여넣으세요."
+2. 사용자에게 안내: "브라우저에서 시험지를 열었습니다. 답변 작성 후 **제출** 버튼을 누르고 **클립보드 복사**를 누른 뒤, 복사된 JSON을 여기에 그대로 붙여넣으세요."
 
 ---
 
@@ -86,7 +75,21 @@ PAYLOAD_JSON
 
 ## Phase 3: 채점
 
-각 문항 답변을 Official Answer 원문과 대조한다. `[UNVERIFIED]` 문항은 자체 지식으로 채점한다.
+채점 재료는 아래로 받는다. 출력 `[{ title, unverified, answer }]`의 순서는 `answers`와 같다.
+
+```bash
+npm run --silent build-page -- exam-questions <knowledge 파일 경로>
+```
+
+`--only` 라운드면 시험지에 넘긴 `title` 배열을 그대로 넘긴다.
+
+```bash
+npm run --silent build-page -- exam-questions <knowledge 파일 경로> --only <<'TITLES_JSON'
+["<남은 문항 title>", "..."]
+TITLES_JSON
+```
+
+각 문항 답변을 `answer`(Official Answer 원문)와 대조한다. `unverified`가 `true`인 문항은 [`/review`의 "미완성 질문 처리"](../review/SKILL.md#미완성-질문-처리)대로 채점한다. 그 문항의 `answer`는 Additional·User Answer이고, 빈 문자열이면 skip이 아니라 자체 지식으로 채점한다.
 
 | 판정 | 기준 |
 |---|---|
@@ -101,26 +104,27 @@ PAYLOAD_JSON
 채점 결과를 스펙 JSON으로 적어 Phase 1과 같은 방식으로 렌더러에 넘긴다. 슬러그의 `-result`는 시험지와 파일이 겹치지 않게 붙인다.
 
 ```bash
-npm run --silent build-page -- exam-result --answers "$(node -p 'require("os").tmpdir()')/ka-exam-answers.json" <<'SPEC_JSON' \
+npm run --silent build-page -- exam-result --answers "$(node -p 'require("os").tmpdir()')/ka-exam-answers.json" \
+    --knowledge <knowledge 파일 경로> <<'SPEC_JSON' \
   | node "$HOME/WebstormProjects/main/ai-contexts/plugins/ac/contexts/local-html-roundtrip.mjs" open ka-exam - \
     --slug $(npm run --silent build-page -- exam-slug <knowledge 파일 경로>)-result
-{ ...스펙... }
+{ "questions": [ ...문항... ] }
 SPEC_JSON
 ```
 
-스펙은 `{ title, questions: [...] }`이고, 문항 필드는 아래 표와 같다.
+스펙의 문항 필드는 아래 표의 셋뿐이다.
 
 - **답변 원문을 적는 자리는 없다.** 렌더러가 payload의 `answers[i]`를 i번째 문항에 붙인다.
+- 해설, 다이어그램, 미확보 표기는 렌더러가 `--knowledge` 파일에서 채운다.
+- `questions`는 `exam-questions` 출력 순서 그대로 적는다. 렌더러가 `answers[i]`를 i번째 문항에 연결해서, 순서가 다르면 답변이 다른 문항에 연결된다.
 - 스킵 문항도 빼먹지 말고 `questions`에 남긴다. 문항 수와 답변 수가 어긋나면 렌더러가 그리지 않는다.
+- `--knowledge`에는 시험지를 만들 때 넘긴 경로를 그대로 넘긴다. 지시문을 수행한 워크트리의 파일로 바꾸면, 거기서 떼어 낸 문항을 찾지 못해 렌더러가 그리지 않는다.
 
 | 필드 | 담는 것 |
 |---|---|
+| `title` | `exam-questions`가 낸 `title` 그대로 |
 | `verdict` | Phase 3의 판정 — `pass`·`partial`·`fail`. 답이 아닌 것이 들어온 문항은 Phase 2 표를 따른다 |
 | `reason` | 판정 이유 1~2줄. `partial`·`fail`에만 적고, 답이 빈 문항에는 적지 않는다 — 지적할 답이 없어 "답을 안 썼다"는 동어반복이 된다 |
-| `explanation` | `explained/<rel>.md`에서 그 질문 섹션의 `## 본문` 아래 내용. 판정과 무관하게 **모든 문항에** 적는다 — 통과한 답도 해설과 나란히 놓고 봐야 무엇을 다르게 말했는지 보인다. 요약하지 말고 영어 인용까지 그대로 옮긴다 |
-| `official` | 그 질문 섹션에 `## 본문`이 없는 문항만(섹션이 아예 없는 경우 포함) `explanation` 대신 적는다. knowledge 파일의 `### Official Answer` 본문을 그대로 옮긴다 |
-| `unverified` | 그 문항이 `[UNVERIFIED]`면 `true` — 결과지에 미확보 표기가 붙는다 |
-| `diagram` | `diagramHint`를 켠 문항만. `explained` 섹션의 코드블록 내용을 그대로 넣는다 |
 
 ---
 
@@ -132,4 +136,12 @@ SPEC_JSON
 |---|---|
 | 0 | 시험 종료 |
 | 1 | /review 방식으로 채팅에서 그 질문 1개를 진행 |
-| ≥ 2 | 남은 문항(오답+부분)만으로 Phase 1로 돌아가 새 시험 HTML 생성 |
+| ≥ 2 | 남은 문항(오답+부분)만으로 아래 명령으로 새 시험 HTML을 만들어 연 뒤 Phase 2부터 진행한다 |
+
+```bash
+npm run --silent build-page -- exam-sheet --knowledge <knowledge 파일 경로> --only <<'TITLES_JSON' \
+  | node "$HOME/WebstormProjects/main/ai-contexts/plugins/ac/contexts/local-html-roundtrip.mjs" open ka-exam - \
+    --slug $(npm run --silent build-page -- exam-slug <knowledge 파일 경로>)
+["<남은 문항 title>", "..."]
+TITLES_JSON
+```

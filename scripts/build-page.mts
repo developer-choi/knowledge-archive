@@ -10,23 +10,26 @@
  *
  * Usage (spec JSON on stdin, HTML on stdout):
  *   npx tsx scripts/build-page.mts digest-cards < spec.json
- *   npx tsx scripts/build-page.mts exam-sheet   < spec.json
- *   npx tsx scripts/build-page.mts exam-result --answers payload.json < spec.json
+ *   npx tsx scripts/build-page.mts exam-sheet --knowledge knowledge/cs/system/process.md [--only < titles.json]
+ *   npx tsx scripts/build-page.mts exam-questions knowledge/cs/system/process.md [--only < titles.json]   # 채점 재료 JSON
+ *   npx tsx scripts/build-page.mts exam-result --answers payload.json --knowledge knowledge/cs/system/process.md < spec.json
  *   npx tsx scripts/build-page.mts exam-slug knowledge/cs/system/process.md   # → cs-system-process
  *
  * Pipes straight into the opener:
- *   npx tsx scripts/build-page.mts exam-sheet < spec.json \
+ *   npx tsx scripts/build-page.mts exam-sheet --knowledge <knowledge 파일> \
  *     | node <contexts>/local-html-roundtrip.mjs open ka-exam - --slug <slug>
  *
  * Spec shapes — each field's meaning is the skill's, not this file's:
  *   digest-cards  { slug, round, summary, cards: [{ src, ko, words: [{ word, meaning }], note?, verdict }] }
  *                 verdict = save | explain | drop  (the radio pre-selected as the AI's call)
- *   exam-sheet    { title, questions: [{ title, diagramHint? }] }
- *   exam-result   { title, questions: [{ title, verdict, reason?, explanation?, official?, unverified?, diagram? }] }
+ *   exam-sheet    스펙 없음. 출제 문항·다이어그램 안내를 knowledge·explained 파일에서 뽑는다.
+ *                 --only면 stdin의 문항 제목 배열(JSON)만 그 순서로 낸다(다음 라운드).
+ *   exam-questions 출력 [{ title, unverified, answer }]. 순서는 같은 인자로 낸 시험지와 같다(--only도 같다).
+ *                 answer = OA, [UNVERIFIED]면 Additional·User Answer(없으면 '').
+ *   exam-result   { questions: [{ title, verdict, reason? }] }
  *                 verdict = pass | partial | fail | skip
- *                 explanation = explained 섹션의 `## 본문` → 「해설」로 그린다.
- *                 official = 그 본문이 없는 문항만 knowledge의 Official Answer → 「Official Answer」로 그린다.
- *                 둘은 한 문항에 하나만 온다. 헤딩이 내용 출처를 따라가야 해서 렌더러가 어느 쪽인지 알아야 한다.
+ *                 해설(explained 섹션의 `## 본문`), 그 본문이 없는 문항의 Official Answer, 다이어그램,
+ *                 미확보 표기는 --knowledge 파일에서 채운다. title이 knowledge에 없으면 그리지 않고 죽는다.
  *                 답변 원문은 스펙에 없다. `--answers`로 받은 회수 payload의 `answers[i]`가 i번째
  *                 문항의 답변이다 — AI가 문항마다 옮겨 적던 값이라, 판정이 좋은 문항에서 조용히
  *                 빠지는 사고가 났다. 개수가 어긋나거나 payload의 `sum`(시험지가 찍은 답변 지문)이
@@ -59,25 +62,13 @@ interface DigestSpec {
   summary: string;
   cards: DigestCard[];
 }
-interface ExamQuestion {
-  title: string;
-  diagramHint?: boolean;
-}
-interface ExamSheetSpec {
-  title: string;
-  questions: ExamQuestion[];
-}
+// 메인이 적는 결과 스펙은 판정뿐이다. 해설·OA·다이어그램·미확보 표기는 --knowledge 파일에서 채운다.
 interface ExamResultQuestion {
   title: string;
   verdict: ExamVerdict;
   reason?: string;
-  explanation?: string;
-  official?: string;
-  unverified?: boolean;
-  diagram?: string;
 }
 interface ExamResultSpec {
-  title: string;
   questions: ExamResultQuestion[];
 }
 
@@ -335,6 +326,161 @@ ${COLLECT_SCRIPT(`{
 `;
 }
 
+// ---------------------------------------------------------------- exam: knowledge·explained 읽기
+//
+// 출제 문항과 결과지의 해설 칸은 파일에서 기계적으로 뽑힌다. 메인이 파일을 읽어 스펙에 옮겨 적으면
+// 해설을 영어 인용까지 그대로 옮기느라 문항 수만큼 출력이 길어져서, 읽기를 여기로 모았다.
+// 규칙의 출처: 출제 여부는 review SKILL 「미완성 질문 처리」, 부모·자식 별개 출제는 exam SKILL 「출제 대상」,
+// 섹션 모양은 meta/conventions/document-structure.md, 다이어그램 판별은 explanation-guide 「코드블록 fence 규칙」.
+
+interface ExamSource {
+  title: string; // `[UNVERIFIED] `를 뗀 질문 제목. 시험지·결과 스펙·explained H1을 이 값으로 맞댄다.
+  unverified: boolean;
+  official: string; // `### Official Answer…` 본문. 없으면 ''
+  fallback: string; // `[UNVERIFIED]` 문항의 Additional·User Answer. 없으면 ''
+  explanation: string; // explained 그 섹션의 `## 본문` 아래. 없으면 ''
+  diagram: string; // explained 그 섹션의 fence 언어 없는 코드블록들. 없으면 ''
+}
+
+const UNVERIFIED = '[UNVERIFIED] ';
+const stripMarker = (title: string) => (title.startsWith(UNVERIFIED) ? title.slice(UNVERIFIED.length) : title).trim();
+
+// 섹션 앞뒤의 빈 줄과 `---` 구분선 줄을 걷는다. 본문 안쪽의 `---`는 그대로 둔다.
+function trimSection(text: string): string {
+  const lines = text.split('\n');
+  const edge = (line: string) => line.trim() === '' || /^-{3,}\s*$/.test(line);
+  while (lines.length && edge(lines[0])) lines.shift();
+  while (lines.length && edge(lines[lines.length - 1])) lines.pop();
+  return lines.join('\n');
+}
+
+// 줄마다 코드블록 안인지 알려 준다. 여는 fence는 info가 붙어도 되고, 닫는 fence는 여는 것 이상의 backtick만 있는 줄이다
+// (CommonMark). 그래서 블록 안의 ```js 줄은 내용이고, 한 줄짜리 ```x``` 는 fence가 아니다.
+function fenceTracker() {
+  let open: { ticks: number; info: string } | null = null;
+  return (line: string): { fence: boolean; inside: boolean; info?: string; closed?: boolean } => {
+    const match = /^ {0,3}(`{3,})([^`]*)$/.exec(line.trimEnd());
+    if (!open) {
+      if (!match) return { fence: false, inside: false };
+      open = { ticks: match[1].length, info: match[2].trim() };
+      return { fence: true, inside: true, info: open.info };
+    }
+    if (match && match[1].length >= open.ticks && match[2].trim() === '') {
+      const info = open.info;
+      open = null;
+      return { fence: true, inside: false, info, closed: true };
+    }
+    return { fence: false, inside: true };
+  };
+}
+
+// 코드블록 안의 `#` 줄을 헤딩으로 읽지 않도록 fence를 따라가며 헤딩 단위로 나눈다.
+function splitHeadings(text: string, level: number): { heading: string; body: string }[] {
+  const marker = `${'#'.repeat(level)} `;
+  const sections: { heading: string; body: string[] }[] = [];
+  const track = fenceTracker();
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
+    const { fence, inside } = track(line);
+    if (!fence && !inside && line.startsWith(marker)) {
+      sections.push({ heading: line.slice(marker.length).trim(), body: [] });
+    } else if (sections.length) {
+      sections[sections.length - 1].body.push(line);
+    }
+  }
+  return sections.map(({ heading, body }) => ({ heading, body: body.join('\n') }));
+}
+
+// 다른 레벨 헤딩이 나오기 전까지만 본문으로 친다. splitHeadings는 같은 레벨만 끊으므로 상위 헤딩이 섞인다.
+function untilHeading(body: string, level: number): string {
+  const lines: string[] = [];
+  const track = fenceTracker();
+  for (const line of body.split('\n')) {
+    const { fence, inside } = track(line);
+    if (!fence && !inside && new RegExp(`^#{1,${level}} `).test(line)) break;
+    lines.push(line);
+  }
+  return lines.join('\n');
+}
+
+// fence 언어 없는 코드블록(다이어그램)의 내용들.
+function bareFenceBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  const track = fenceTracker();
+  let current: string[] | null = null;
+  for (const line of text.split('\n')) {
+    const { fence, closed, info } = track(line);
+    if (fence && !closed) current = info === '' ? [] : null;
+    else if (fence && closed) {
+      if (current) blocks.push(current.join('\n'));
+      current = null;
+    } else if (current) current.push(line);
+  }
+  return blocks;
+}
+
+function readText(file: string, label: string): string {
+  try {
+    return fs.readFileSync(file, 'utf8').replace(/^﻿/, '');
+  } catch (error) {
+    fail(`${label}을 읽지 못했다: ${file} (${(error as Error).message})`);
+  }
+}
+
+function explainedPathOf(knowledgeFile: string): string {
+  const parts = path.resolve(knowledgeFile).split(path.sep);
+  const at = parts.lastIndexOf('knowledge');
+  if (at === -1) fail(`knowledge/ 아래 파일이 아니다: ${knowledgeFile}`);
+  parts[at] = 'explained';
+  return parts.join(path.sep);
+}
+
+// 출제할 문항을 knowledge 파일 순서대로 낸다. 마커 없이 OA가 없는 질문은 건너뛴다.
+function readExamSources(knowledgeFile: string): ExamSource[] {
+  const knowledge = readText(knowledgeFile, 'knowledge 파일').replace(/\r\n/g, '\n');
+  const answers = splitHeadings(knowledge, 1).find(({ heading }) => heading === 'Answers');
+  if (!answers) fail(`${knowledgeFile}에 \`# Answers\`가 없다.`);
+
+  const explainedFile = explainedPathOf(knowledgeFile);
+  const explained = new Map<string, string>();
+  if (fs.existsSync(explainedFile)) {
+    for (const { heading, body } of splitHeadings(readText(explainedFile, 'explained 파일'), 1)) {
+      explained.set(stripMarker(heading), body);
+    }
+  }
+
+  const sources: ExamSource[] = [];
+  for (const { heading, body } of splitHeadings(answers.body, 2)) {
+    const parts = splitHeadings(untilHeading(body, 2), 3);
+    const pick = (prefix: string) =>
+      parts.filter((part) => part.heading.startsWith(prefix)).map((part) => trimSection(part.body)).filter(Boolean).join('\n\n');
+    const unverified = heading.startsWith(UNVERIFIED);
+    const official = pick('Official Answer');
+    if (!unverified && !official) continue;
+
+    const title = stripMarker(heading);
+    if (sources.some((source) => source.title === title)) fail(`${knowledgeFile}에 같은 질문 제목이 둘 있다: ${title}`);
+    const section = explained.get(title) ?? '';
+    const main = splitHeadings(section, 2).find((part) => part.heading === '본문');
+    sources.push({
+      title,
+      unverified,
+      official,
+      fallback: unverified
+        ? [['Additional Answer', pick('Additional Answer')], ['User Answer', pick('User Answer')]]
+            .filter(([, text]) => text)
+            .map(([name, text]) => `[${name}]\n${text}`)
+            .join('\n\n')
+        : '',
+      explanation: main ? trimSection(untilHeading(main.body, 2)) : '',
+      diagram: bareFenceBlocks(section).map((block) => block.trim()).filter(Boolean).join('\n\n'),
+    });
+  }
+  if (sources.length === 0) fail(`${knowledgeFile}에 출제할 질문이 없다.`);
+  return sources;
+}
+
+const examTitleOf = (knowledgeFile: string) => path.basename(knowledgeFile).replace(/\.md$/, '');
+
 // ---------------------------------------------------------------- exam sheet
 
 const DIAGRAM_HINT = '이 질문은 그림으로도 표현할 수 있어요. 종이/태블릿/Excalidraw 등 편한 도구로 옆에 그려보세요.';
@@ -353,13 +499,12 @@ const EXAM_SHEET_STYLE = `    body { font-family: -apple-system, sans-serif; max
     #result { background: #f4f4f4; min-height: 100px; }
     #copy-btn { margin-top: 8px; background: #4a6cf7; }`;
 
-function buildExamSheet(spec: ExamSheetSpec): string {
-  if (!Array.isArray(spec.questions) || spec.questions.length === 0) fail('questions가 비어 있다.');
-
+function buildExamSheet(title: string, sources: ExamSource[]): string {
+  const spec = { title, questions: sources };
   const questions = spec.questions
     .map((question, index) => {
       const n = index + 1;
-      const hint = question.diagramHint ? `    <div class="diagram-hint">${DIAGRAM_HINT}</div>\n` : '';
+      const hint = question.diagram ? `    <div class="diagram-hint">${DIAGRAM_HINT}</div>\n` : '';
       return `  <div class="q">
     <div class="q-label">Q${n}. ${escapeHtml(question.title)}</div>
 ${hint}    <textarea id="q${n}" placeholder="답변을 입력하세요..."></textarea>
@@ -420,33 +565,33 @@ const EXAM_MARK: Record<ExamVerdict, string> = { pass: '✓', partial: '△', fa
 // `diagram`은 explained 섹션 전체의 다이어그램을 담으므로, 본문 쪽 그림이 결과지에 두 번 그려진다.
 function withoutDiagramsIn(diagram: string | undefined, explanation: string): string | undefined {
   if (!diagram) return diagram;
-  const blocks: string[] = [];
-  let open: { lang: string; lines: string[] } | null = null;
-  for (const line of explanation.split(/\r?\n/)) {
-    const fence = /^```(.*)$/.exec(line.trimEnd());
-    if (!open) {
-      if (fence) open = { lang: fence[1].trim(), lines: [] };
-    } else if (fence && fence[1] === '') {
-      if (open.lang === '') blocks.push(open.lines.join('\n').trim());
-      open = null;
-    } else {
-      open.lines.push(line);
-    }
-  }
+  const blocks = bareFenceBlocks(explanation.replace(/\r\n/g, '\n')).map((block) => block.trim());
   return blocks.reduce((rest, block) => (block ? rest.split(block).join('') : rest), diagram.replace(/\r\n/g, '\n'));
 }
 
-function buildExamResult(spec: ExamResultSpec, answers: string[]): string {
-  if (!Array.isArray(spec.questions) || spec.questions.length === 0) fail('questions가 비어 있다.');
-  for (const [index, question] of spec.questions.entries()) {
+function buildExamResult(title: string, judged: ExamResultQuestion[], sources: ExamSource[], answers: string[]): string {
+  if (!Array.isArray(judged) || judged.length === 0) fail('questions가 비어 있다.');
+  const byTitle = new Map(sources.map((source) => [source.title, source]));
+  const missing = judged.map((question) => question.title).filter((name) => !byTitle.has(stripMarker(name ?? '')));
+  if (missing.length) fail(`knowledge 파일에서 찾지 못한 문항 제목:\n${missing.map((name) => `- ${name}`).join('\n')}\n\nexam-questions가 낸 title을 그대로 적는다.`);
+  for (const [index, question] of judged.entries()) {
     if (!(question.verdict in EXAM_MARK)) fail(`문항 ${index + 1}의 verdict "${question.verdict}" — pass/partial/fail/skip 중 하나여야 한다.`);
-    if (question.explanation?.trim() && question.official?.trim()) {
-      fail(`문항 ${index + 1}에 explanation과 official이 둘 다 있다 — explained 본문이 있으면 explanation만, 없을 때만 official을 적는다.`);
-    }
-    if (question.explanation && /^## (도입|종합)\s*$/m.test(question.explanation)) {
-      fail(`문항 ${index + 1}의 explanation에 도입·종합이 섞였다 — explained 섹션의 \`## 본문\`만 옮긴다.`);
-    }
   }
+  const spec = {
+    title,
+    questions: judged.map((question) => {
+      const source = byTitle.get(stripMarker(question.title))!;
+      return {
+        ...question,
+        title: source.title,
+        unverified: source.unverified,
+        explanation: source.explanation,
+        // explained 본문이 없는 문항만 OA를 보인다. 헤딩이 내용 출처를 따라가야 해서 둘 중 하나만 그린다.
+        official: source.explanation ? '' : source.official,
+        diagram: source.diagram,
+      };
+    }),
+  };
   // 스킵 문항도 payload에는 `(스킵)` 원소로 들어 있으므로 개수는 언제나 같아야 한다. 어긋나면
   // 답변이 한 칸 밀려 엉뚱한 문항에 붙을 수 있으니, 틀린 짝을 그리느니 안 그린다.
   if (answers.length !== spec.questions.length) {
@@ -472,7 +617,7 @@ function buildExamResult(spec: ExamResultSpec, answers: string[]): string {
       // 통과한 문항에는 이유를 달지 않는다. 스킵은 애초에 판정이 없다.
       if (question.verdict !== 'pass' && question.verdict !== 'skip' && question.reason) parts.push(`    <div class="reason">${question.reason}</div>`);
       // 해설은 판정과 무관하게 붙인다 — 통과한 답도 나란히 놓고 봐야 무엇을 다르게 말했는지 보인다.
-      const explanation = question.explanation?.trim().replace(/\n+-{3,}$/, '');
+      const explanation = question.explanation;
       if (explanation) {
         parts.push(`    <div class="official">
       <p>해설</p>
@@ -531,19 +676,55 @@ function examSlug(target: string): string {
 
 const [subcommand, ...rest] = process.argv.slice(2);
 
+function optionValue(name: string): string | undefined {
+  const at = rest.indexOf(name);
+  return at === -1 ? undefined : rest[at + 1];
+}
+
+// 이번 라운드 문항. --only면 stdin의 문항 제목 배열(JSON)만 그 순서로 낸다(다음 라운드).
+// 시험지와 채점 재료가 같은 함수로 순서를 정해야 answers[i]와 짝이 어긋나지 않는다.
+function examRound(knowledge: string): ExamSource[] {
+  const sources = readExamSources(knowledge);
+  if (!rest.includes('--only')) return sources;
+  const titles = readSpec<string[]>();
+  if (!Array.isArray(titles) || titles.length === 0) fail('--only에는 문항 제목 배열(JSON)을 stdin으로 넘긴다.');
+  const byTitle = new Map(sources.map((source) => [source.title, source]));
+  const missing = titles.filter((name) => !byTitle.has(stripMarker(name)));
+  if (missing.length) fail(`knowledge 파일에서 찾지 못한 문항 제목:\n${missing.map((name) => `- ${name}`).join('\n')}`);
+  const picked = titles.map((name) => byTitle.get(stripMarker(name))!);
+  if (new Set(picked).size !== picked.length) fail('--only에 같은 문항 제목이 두 번 있다.');
+  return picked;
+}
+
 switch (subcommand) {
   case 'digest-cards':
     process.stdout.write(buildDigestCards(readSpec<DigestSpec>()));
     break;
-  case 'exam-sheet':
-    process.stdout.write(buildExamSheet(readSpec<ExamSheetSpec>()));
+  case 'exam-sheet': {
+    const knowledge = optionValue('--knowledge') ?? fail('usage: build-page.mts exam-sheet --knowledge <knowledge 파일> [--only < titles.json]');
+    process.stdout.write(buildExamSheet(examTitleOf(knowledge), examRound(knowledge)));
     break;
+  }
+  case 'exam-questions': {
+    if (!rest[0] || rest[0].startsWith('--')) fail('usage: build-page.mts exam-questions <knowledge 파일> [--only < titles.json]');
+    // 채점 재료. 순서는 시험지와 같아 answers[i]와 짝이 맞는다.
+    // answer는 OA, [UNVERIFIED]면 Additional·User Answer이고 둘 다 없으면 '' — 자체 지식으로 채점한다.
+    const graded = examRound(rest[0]).map(({ title, unverified, official, fallback }) => ({
+      title,
+      unverified,
+      answer: unverified ? fallback : official,
+    }));
+    console.log(JSON.stringify(graded, null, 2));
+    break;
+  }
   case 'exam-result': {
-    const flag = rest.indexOf('--answers');
-    if (flag === -1 || !rest[flag + 1]) fail('usage: build-page.mts exam-result --answers <회수 payload 경로> < spec.json');
-    // 스펙(stdin)보다 payload를 먼저 읽는다 — 경로가 틀렸으면 스펙을 기다리며 멈추기 전에 죽는다.
-    const answers = readAnswers(rest[flag + 1]);
-    process.stdout.write(buildExamResult(readSpec<ExamResultSpec>(), answers));
+    const answersFile = optionValue('--answers');
+    const knowledge = optionValue('--knowledge');
+    if (!answersFile || !knowledge) fail('usage: build-page.mts exam-result --answers <회수 payload 경로> --knowledge <knowledge 파일> < spec.json');
+    // 스펙(stdin)보다 payload·knowledge를 먼저 읽는다 — 경로가 틀렸으면 스펙을 기다리며 멈추기 전에 죽는다.
+    const answers = readAnswers(answersFile);
+    const sources = readExamSources(knowledge);
+    process.stdout.write(buildExamResult(examTitleOf(knowledge), readSpec<ExamResultSpec>().questions, sources, answers));
     break;
   }
   case 'exam-slug':
