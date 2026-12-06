@@ -36,6 +36,8 @@ type QaKind = 'knowledge' | 'reference';
 const HANGUL = /[가-힣㄰-㆏ᄀ-ᇿ]/;
 const ANSWER_HEADINGS = ['Official Answer', 'Additional Answer', 'User Answer', 'Reference'];
 const NOTE_HEADINGS = ['Review Note', 'Frequent Mistakes'];
+// 해설(explained) 본문을 새로 쓰는 일은 /digest가 맡는다. 이 꼬리를 단 위반은 /validate가 고치지 않는다.
+const DIGEST_ONLY = '/digest로 처리한다. /validate에서는 고치지 않고 보고만 한다';
 
 type Severity = 'error' | 'warn';
 
@@ -577,7 +579,7 @@ function lintKnowledge(rel: string, src: string, kind: QaKind = 'knowledge'): Fi
   // knowledge/ alone), so every reference doc would report a missing pair that must never exist.
   const relNoRoot = rel.replace(/^knowledge\//, '');
   if (kind === 'knowledge' && !fs.existsSync(path.join(EXPLAINED_DIR, relNoRoot))) {
-    add(0, 'E5', `대응 explained/${relNoRoot} 없음 (셋트 미성립 — /digest로 해설 생성 필요)`);
+    add(0, 'E5', `대응 explained/${relNoRoot} 없음 (셋트 미성립 — 해설 생성. ${DIGEST_ONLY})`);
   }
 
   // K9 orphan sub file: knowledge/<rel>/<name>.sub.md must sit next to its main <name>.md.
@@ -881,7 +883,7 @@ function lintExplained(rel: string, src: string): Finding[] {
   }
   // E1 coverage: each knowledge own-question present as explained H1
   for (const t of kTitles) {
-    if (!eSet.has(t)) add(0, 'E1', `커버리지 누락: "${t}" (explained에 H1 없음 — /digest로 해설 생성 필요. knowledge 질문을 지워서 맞추지 않는다)`);
+    if (!eSet.has(t)) add(0, 'E1', `커버리지 누락: "${t}" (explained에 H1 없음 — 해설 생성. knowledge 질문을 지워서 맞추지 않는다. ${DIGEST_ONLY})`);
   }
 
   // E6 order: shared questions must appear in the same sequence on both sides. explained is what
@@ -917,7 +919,7 @@ function lintExplained(rel: string, src: string): Finding[] {
   for (const h of h1s) {
     if (!quotable.has(h.title)) continue;
     if (h.body.some((l) => /^\s*>/.test(l.text) && /[A-Za-z]{3}/.test(l.text))) continue;
-    add(h.line, 'E11', `"${h.title}" — Official Answer 원문을 \`>\` 블록쿼트로 인용한 곳이 없음 (한글 의역만 있음 — 해설 다시 쓰기라 /digest로 처리)`, 'warn');
+    add(h.line, 'E11', `"${h.title}" — Official Answer 원문을 \`>\` 블록쿼트로 인용한 곳이 없음 (한글 의역만 있음 — 해설 다시 쓰기. ${DIGEST_ONLY})`, 'warn');
   }
 
   return f;
@@ -1004,7 +1006,7 @@ function lintOaExplainedSync(rel: string): Finding[] {
       line: 0,
       check: 'E12',
       severity: 'warn',
-      message: `"${title}" — Official Answer 본문이 바뀌었으나 ${explainedRel}의 같은 섹션은 이 커밋에서 안 바뀜 (동기화 확인 — OA와 해설은 달라도 정상일 수 있다. 해설을 읽고 반영할 게 있으면 /digest로 처리, 없으면 그대로 둔다)`,
+      message: `"${title}" — Official Answer 본문이 바뀌었으나 ${explainedRel}의 같은 섹션은 이 커밋에서 안 바뀜 (동기화 확인 — OA와 해설은 달라도 정상일 수 있다. 해설을 읽고 반영할 게 없으면 그대로 둔다. 있으면 ${DIGEST_ONLY})`,
     });
   }
   return f;
