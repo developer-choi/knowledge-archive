@@ -20,7 +20,7 @@ Q&A 형식으로 정리된 학습 노트. 사용자가 면접관(AI)에게 질�
 
 - **양식**: 평문(Q&A 아님). 헤딩 양식은 [document-structure.md](document-structure.md#explained-파일-구조)를 따른다.
 - **생성 주체**: 사용자가 직접 쓰지 않는다. `/digest` OFF가 [해설 생성 규칙](../../.claude/skills/digest/off.md#off-2단계-산출물-생성)대로 만든다.
-- **경로 결합**: `knowledge/<rel>.md`의 경로를 미러링한다.
+- **셋트 규칙**: `knowledge/<rel>.md`와 `explained/<rel>.md`는 **같은 폴더 경로 · 같은 파일명 · 같은 질문 · 같은 질문 순서**를 갖는 한 쌍이다. 순서까지 쌍의 일부인 이유는 explained를 위에서부터 읽는 순서가 곧 학습 순서이기 때문이다.
 
 ## assets/
 
