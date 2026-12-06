@@ -29,7 +29,7 @@ const EXPLAINED_DIR = path.join(KA_ROOT, 'explained');
 
 // knowledge/ and reference/ share the Q&A body shape (`## 질문` + `### Official Answer` …) and so
 // share one lint function. They differ in the wrapper: knowledge/ carries a `# Questions` TOC and a
-// `# Answers` H1, reference/ carries neither (directory-roles 「reference/」 — 「양식」). Every check
+// `# Answers` H1, reference/ carries neither (directory-roles.md#reference '양식'). Every check
 // that reads the TOC, or that reads the knowledge↔explained pair, is therefore knowledge-only.
 type QaKind = 'knowledge' | 'reference';
 
@@ -82,7 +82,7 @@ const CHECK_REGISTRY: CheckSpec[] = [
   { id: 'E9', severity: 'warn', rule: "explanation-guide §3 '세션 맥락 표현 금지'" },
   { id: 'E10', severity: 'error', rule: "directory-roles 'assets/'" },
   { id: 'E11', severity: 'warn', rule: "explanation-guide §1 '본문 — 원문 조각 인용 → 한글 의역'" },
-  { id: 'E12', severity: 'warn', rule: "digest off.md 「산출물 생성」의 explained 생성 — OA 수정이 해설에 반영됐는지 알림" },
+  { id: 'E12', severity: 'warn', rule: "digest off.md#off-2단계-산출물-생성 의 explained 생성 — OA 수정이 해설에 반영됐는지 알림" },
   { id: 'K23', severity: 'error', rule: '본문 상대 링크·앵커는 실재하는 대상을 가리킨다' },
   { id: 'W1', severity: 'warn', rule: "content-format §3 'OA 길이 관리'" },
   { id: 'W3', severity: 'warn', rule: "file-placement '폴더 = 같은 주제 파일 모음'" },
@@ -173,7 +173,7 @@ function lintFilePath(rel: string): Finding[] {
   return f;
 }
 
-// W3 single-file folder — `--staged` only. file-placement 「폴더 = 같은 주제 파일 모음」 applies to the
+// W3 single-file folder — `--staged` only. file-placement.md#폴더--같은-주제-파일-모음 applies to the
 // doc being placed and leaves existing single-file folders alone, and a repo-wide run has no way to
 // tell old from new. The staged set narrows it
 // to touched files but still flags an edit inside a pre-existing single-file folder, so the message
@@ -534,7 +534,7 @@ function lintKnowledge(rel: string, src: string, kind: QaKind = 'knowledge'): Fi
   f.push(...lintFilePath(rel));
   f.push(...lintFrontmatter(rel, lines));
 
-  // K22 length cap — file-placement 「길이 상한」, which says "**knowledge 문서는 400줄을 초과할 수 없다.**" and
+  // K22 length cap — file-placement.md#길이-상한, which says "**knowledge 문서는 400줄을 초과할 수 없다.**" and
   // hands the split decision to the user ("구체적 액션은 사용자가 판단한다"). knowledge/ only, for two
   // separate reasons: explained/ is generated prose whose length tracks the explanation, and
   // reference/ is a search-and-look-up store whose rule text does not carry the cap. toLines already
@@ -573,7 +573,7 @@ function lintKnowledge(rel: string, src: string, kind: QaKind = 'knowledge'): Fi
   // set — same folder path, same filename, same questions. E1~E3 only fire when the explained
   // file exists (the walk starts from explained/), so a knowledge doc with no pair at all slips
   // through silently; this check closes that direction.
-  // reference/ is exempt: it holds no explanation cache (directory-roles 「explained/」 mirrors
+  // reference/ is exempt: it holds no explanation cache (directory-roles.md#explained mirrors
   // knowledge/ alone), so every reference doc would report a missing pair that must never exist.
   const relNoRoot = rel.replace(/^knowledge\//, '');
   if (kind === 'knowledge' && !fs.existsSync(path.join(EXPLAINED_DIR, relNoRoot))) {
@@ -642,7 +642,7 @@ function lintKnowledge(rel: string, src: string, kind: QaKind = 'knowledge'): Fi
     const oa = oaSections[0];
 
     // K17 OA without Reference. One direction only: Reference-without-OA is a legitimate
-    // in-progress state (content-format §3 「출처-Answer 매핑」), so it is not flagged.
+    // in-progress state (content-format.md#작성-원칙 '출처-Answer 매핑'), so it is not flagged.
     const h3Names = new Set(b.sections.filter((s) => s.level === 3).map((s) => s.name));
     if (h3Names.has('Official Answer') && !h3Names.has('Reference')) {
       add(oa.line, 'K17', `Official Answer에 대응하는 "### Reference" 없음 (출처 명시 필요)`, 'warn');
@@ -685,7 +685,7 @@ function lintKnowledge(rel: string, src: string, kind: QaKind = 'knowledge'): Fi
     }
 
     b.sections.forEach((s, si) => {
-      // content-format §3 「빈 섹션 금지」 names the four answer headings and then says "등".
+      // content-format.md#작성-원칙 '빈 섹션 금지' names the four answer headings and then says "등".
       // Review Note·Frequent Mistakes are what that "등" covers — they are optional sections, so an
       // empty one is exactly the heading-without-content the rule forbids. K19 already reads the
       // same pair for placement; only this check was still stopping at the four.
@@ -711,7 +711,7 @@ function lintKnowledge(rel: string, src: string, kind: QaKind = 'knowledge'): Fi
         // 원문이 아니다 — 위치를 가리지 않는다(도입 문장이든 문단 사이든 문장 안 주석이든).
         // 예외를 두지 않는 것이 요점이다: 예외를 열면 "원문인가 내가 쓴 것인가"라는 판단이
         // 되살아나 기계 판정이 깨진다. 보충 설명은 User/Additional Answer에 쓴다
-        // (content-format 「OA 한글 금지」).
+        // (content-format.md#작성-원칙 'OA 한글 금지').
         // `#### H4` 소제목은 제외한다 — 원문이 아니라 구조 표시이고, content-format이
         // OA 내부 위계에 한글 소제목을 예시로 든다.
         for (const l of s.body) {
@@ -729,7 +729,7 @@ function lintKnowledge(rel: string, src: string, kind: QaKind = 'knowledge'): Fi
           }
         }
       }
-      // W1 OA length — split into paragraphs on blank lines first (content-format 「OA 단락 통합」),
+      // W1 OA length — split into paragraphs on blank lines first (content-format.md#작성-원칙 'OA 단락 통합'),
       // since joining all lines with a space before splitting on `\n\s*\n` never finds a match.
       const paraGroups: Line[][] = [];
       let currentPara: Line[] = [];
@@ -900,7 +900,7 @@ function lintExplained(rel: string, src: string): Finding[] {
   // E8 [UNVERIFIED] marker parity. E1·E2·E6 all compare marker-STRIPPED titles (so that adding or
   // removing a marker never looks like a different question), which leaves marker parity unwatched.
   // This check is that missing axis — added here, not by un-stripping the shared comparison, so
-  // E1/E2/E6 behaviour is untouched. Rule: document-structure 「미완성 질문 처리」.
+  // E1/E2/E6 behaviour is untouched. Rule: document-structure.md#미완성-질문-처리.
   const kMarkerByTitle = new Map(kQuestions.map((q) => [q.title, q.marker]));
   for (const h of h1s) {
     const kMarker = kMarkerByTitle.get(h.title);
