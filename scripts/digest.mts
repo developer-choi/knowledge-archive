@@ -41,6 +41,8 @@
  *   npm run --silent digest -- proposal <slug> <<'FIX'   # 초안에 거른 결과를 적용하고 카드 의역을 채운 제안 파일을 tmp에 써 경로를 낸다
  *   { "drop": [...], "edit": { "<id>": { "question": "…" } } }    # 또는 메인이 쓴 초안 { "questions": [...] }(앞 초안이 있으면 그 뒤 번호로 새로 매긴다)
  *   FIX
+ *   npm run --silent digest -- check-oa <knowledge 파일>...   # 커밋 전 바뀐 Q&A의 OA를 Reference 원문과 대조하고, 어긋난 문장과 처리 방법을 낸다
+ *   npm run --silent digest -- check-wording <explained 파일>   # 표현 검사기 둘을 돌려 explained에 해당하는 것만 처리 방법과 함께 낸다
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -783,7 +785,7 @@ function proposal(slug: string): void {
     const index = Number(indexText) - 1;
     const card = record.cards?.[index];
     const verdict = record.verdicts?.[index];
-    // 순회 중 저장이 아니었던 문장을 질문에 쓰면 question-proposal.md 「필터링」대로 사용자에게 알려야 한다. 메인이 대조하지 않게 여기서 표시한다.
+    // 순회 중 저장이 아니었던 문장을 질문에 쓰면 사용자에게 알려야 한다. 메인이 대조하지 않게 여기서 표시한다.
     const flag = verdict && verdict !== 'save' ? ` ⚠ 순회 중 ${verdict === 'explain' ? '해설' : '버림'}로 선택한 문장` : '';
     // 카드 의역은 원문 조각마다 <p>로 나뉘어 있다. 제안에는 인용이 없어 조각 경계가 의미 없으니 한 문단으로 잇는다.
     if (flag) flagged.add(id);
@@ -822,10 +824,140 @@ function proposal(slug: string): void {
   if (flagged.size) console.error(`⚠ 순회 중 저장이 아니었던 문장을 근거로 삼은 질문: ${[...flagged].join(', ')}. 승인 질문 때 사용자에게 알린다`);
 }
 
+// ---------------------------------------------------------------- 저장 뒤 검사: check-oa·check-wording
+
+interface SavedAnswer {
+  question: string;
+  oa: string;
+  refs: string[];
+}
+
+function parseAnswers(md: string): SavedAnswer[] {
+  const blocks: { question: string; oa: string[]; refs: string[] }[] = [];
+  let section = '';
+  let inFence = false;
+  for (const line of md.split(/\r?\n/)) {
+    if (/^\s*```/.test(line)) inFence = !inFence;
+    else if (!inFence && /^#{1,3}\s/.test(line)) {
+      const title = line.replace(/^#+\s+/, '').trim();
+      section = line.startsWith('### ') ? title : '';
+      if (line.startsWith('## ')) blocks.push({ question: title, oa: [], refs: [] });
+      continue;
+    } else if (!inFence && /^---\s*$/.test(line)) continue;
+    // 버전을 붙인 `Official Answer (v14)`도 OA다.
+    if (section.startsWith('Official Answer')) blocks.at(-1)?.oa.push(line);
+    if (section === 'Reference' && /^\s*-\s/.test(line)) blocks.at(-1)?.refs.push(line.replace(/^\s*-\s+/, '').trim());
+  }
+  return blocks.map(({ question, oa, refs }) => ({ question, oa: oa.join('\n').trim(), refs })).filter(({ oa }) => oa);
+}
+
+// page·has는 실패하면 프로세스를 끝내서, 여러 URL을 이어 대조하려면 자식 프로세스로 부른다.
+const runSelf = (args: string[], input = '') =>
+  spawnSync(process.execPath, [...process.execArgv, import.meta.filename, ...args], { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+
+// 대조할 Q&A는 HEAD와 비교해 고른다. 저장 뒤 커밋은 explained까지 쓴 다음이라, 이때 HEAD와 다른 것이 이번에 바꾼 것이다.
+function checkOa(files: string[]): void {
+  const root = path.resolve(import.meta.dirname, '..');
+  const keyOf = ({ oa, refs }: SavedAnswer) => JSON.stringify([oa, refs]);
+  const git = (...args: string[]) => {
+    const result = spawnSync('git', ['-C', root, '-c', 'core.quotepath=false', ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    return result.status === 0 ? result.stdout : '';
+  };
+  const keysAtHead = (rel: string) => parseAnswers(git('show', `HEAD:${rel}`)).map(keyOf);
+  // 옮긴 파일은 옛 경로가 지워진 것으로 보인다. 그 OA도 알던 것으로 쳐서, 자리만 옮긴 OA는 대조하지 않는다.
+  const moved = git('diff', 'HEAD', '--no-renames', '--diff-filter=D', '--name-only', '--', 'knowledge').split('\n').filter(Boolean).flatMap(keysAtHead);
+  const fetched = new Map<string, boolean>();
+  let checked = 0;
+  let problems = 0;
+  for (const file of files) {
+    const abs = path.resolve(file);
+    const rel = path.relative(root, abs).split(path.sep).join('/');
+    if (!fs.existsSync(abs)) {
+      // 이번에 지운 파일은 대조할 것이 없다. HEAD에도 없으면 경로를 잘못 적은 것이다.
+      if (!git('show', `HEAD:${rel}`)) fail(`파일이 없다: ${file}`);
+      console.log(`지운 파일이라 건너뛴다: ${rel}`);
+      continue;
+    }
+    const known = new Set([...keysAtHead(rel), ...moved]);
+    for (const answer of parseAnswers(fs.readFileSync(abs, 'utf8')).filter((candidate) => !known.has(keyOf(candidate)))) {
+      checked += 1;
+      const unreachable: string[] = [];
+      // 어느 원문에서든 글자 그대로 찾은 문장은 뺀다. OA 하나가 여러 출처의 단락을 이어 붙이기도 한다.
+      let missing: Map<string, string> | undefined;
+      for (const url of answer.refs) {
+        if (URL.canParse(url) && !fetched.has(url)) fetched.set(url, runSelf(['page', url]).status === 0);
+        if (!fetched.get(url)) {
+          unreachable.push(url);
+          continue;
+        }
+        const result = runSelf(['has', url, '--md'], answer.oa);
+        const misses = new Map<string, string>();
+        let last = '';
+        for (const line of result.stdout.split('\n')) {
+          if (line.startsWith('X ')) misses.set((last = line.slice(2)), '');
+          else if (line.startsWith('  ') && last) misses.set(last, `${misses.get(last)}\n    ${line.trim()}`);
+          else last = '';
+        }
+        if (result.status !== 0 && !misses.size) fail(`대조하지 못했다: ${url}\n${result.stderr}`);
+        missing = missing ? new Map([...missing].filter(([sentence]) => misses.has(sentence))) : misses;
+      }
+      if (missing && !missing.size) continue;
+      problems += 1;
+      const label = !missing || unreachable.length ? '검증불가' : '원문 불일치';
+      console.log(`[${label}] ${rel} "${answer.question}"`);
+      for (const [sentence, near] of missing ?? []) console.log(`  X ${sentence}${near}`);
+      if (!answer.refs.length) console.log('  Reference가 없다');
+      for (const url of unreachable) console.log(`  받지 못한 Reference: ${url}`);
+    }
+  }
+  console.log(`바뀐 OA ${checked}건 중 ${problems}건이 걸렸다`);
+  if (problems) console.log('할 일: 걸린 것을 "원문 불일치"·"검증불가"로 나눠 사용자에게 보고한다. 고칠지는 사용자가 정하고, 정한 대로 고친다.');
+}
+
+const SCORE_PATH = path.join(os.homedir(), 'WebstormProjects', 'main', 'ai-contexts', 'plugins', 'ac', 'skills', 'write-doc', 'scripts', 'score.mjs');
+const CHECK_WORDING_PATH = path.join(os.homedir(), '.ai-contexts', 'check-wording.mjs');
+
+function checkWording(file: string): void {
+  if (!fs.existsSync(file)) fail(`파일이 없다: ${file}`);
+  const run = (script: string, args: string[]) => {
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    if (result.status !== 0) fail(`표현 검사기가 실패했다: ${script}\n${result.stderr}`);
+    return result.stdout.replace(/\r\n/g, '\n');
+  };
+  const found: string[] = [];
+
+  // score.mjs는 `[항목] N건` 묶음으로 낸다. 인용은 score.mjs가 이미 걷는다.
+  const scoreBlocks = run(SCORE_PATH, [file])
+    .split(/\n(?=\[)/)
+    .map((block) => ({ block: block.split(/\n(?:=+|>>)/)[0].trim(), head: /^\[([^\]]+)\] (?:[^(]*?중 )?(\d+)[건개]/.exec(block) }))
+    .filter(({ head }) => head);
+  // 이 항목을 이름으로 빼므로, 이름이 바뀌면 조용히 새지 않게 멈춘다. explained는 "~다"체로 써서 전부 걸린다.
+  if (!scoreBlocks.some(({ head }) => head![1] === '습니다체 휴리스틱')) fail('score.mjs 출력에 "습니다체 휴리스틱" 항목이 없다. 출력 꼴이 바뀌었으면 digest.mts의 checkWording을 맞춘다');
+  for (const { block, head } of scoreBlocks) if (head![1] !== '습니다체 휴리스틱' && head![2] !== '0') found.push(block);
+
+  // check-wording.mjs는 인용 줄도 낸다. 원문 인용은 고치는 대상이 아니라 그 줄과 딸린 처방을 뺀다.
+  const prefix = `${file.split(path.sep).join('/')}:`;
+  for (const block of run(CHECK_WORDING_PATH, ['--report', file]).split(/\n\n/).filter((candidate) => candidate.startsWith('['))) {
+    let quoted = false;
+    let hits = 0;
+    const kept = block.split('\n').filter((line) => {
+      const at = line.startsWith('  ') ? line.split(path.sep).join('/').trimStart() : '';
+      if (at.startsWith(prefix)) {
+        quoted = /^\d+:\s*>/.test(at.slice(prefix.length));
+        if (!quoted) hits += 1;
+      } else if (line.startsWith('판단:')) quoted = false;
+      return !quoted;
+    });
+    if (hits) found.push(kept.join('\n'));
+  }
+  console.log(found.length ? found.join('\n\n') : '걸린 것 없음');
+  if (found.length) console.log('\n할 일: 이번에 쓰거나 교체한 섹션 안의 줄만 고친다.');
+}
+
 // ---------------------------------------------------------------- 진입점
 
 const [cmd, arg, sourceUrl] = process.argv.slice(2);
-if (!cmd || !arg) fail('Usage: digest <slug|refs|page|concepts|has|image|reset|append|read|gloss|select|selections|skip|fill|draft|proposal> <URL|slug> [URL|회차]');
+if (!cmd || !arg) fail('Usage: digest <slug|refs|page|concepts|has|image|reset|append|read|gloss|select|selections|skip|fill|draft|proposal|check-oa|check-wording> <URL|slug|파일> [URL|회차]');
 const LOG = () => path.join(os.tmpdir(), `ka-digest-${arg}-questions.md`);
 const needSlug = () => {
   if (!/^[a-z0-9-]+$/.test(arg)) fail(`slug는 소문자·숫자·하이픈만 쓴다: ${arg}`);
@@ -905,6 +1037,12 @@ switch (cmd) {
   case 'proposal':
     needSlug();
     proposal(arg);
+    break;
+  case 'check-oa':
+    checkOa(process.argv.slice(3));
+    break;
+  case 'check-wording':
+    checkWording(arg);
     break;
   case 'select':
     needSlug();
