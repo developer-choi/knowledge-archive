@@ -7,7 +7,7 @@ KA 레포는 학습 콘텐츠를 생성·소비하는 사이클이 명확히 분
 | 스킬 | Read | Write |
 |------|------|------|
 | `/digest` | 공식 문서 URL, 기존 `knowledge/`·`explained/`, backlog 레포 `projects/knowledge-archive/` | `knowledge/<rel>.md`, `explained/<rel>.md`, `assets/<rel>/`, 다 소화된 backlog 항목 삭제 |
-| `/exam` | `knowledge/<rel>.md`, `explained/<rel>.md` | 답안에 지시문이 있을 때만 그 지시대로 `knowledge/` |
+| `/exam` | 입력으로 받은 md | 답안에 지시문이 있을 때만 그 지시대로 |
 | `/review` | `knowledge/<rel>.md`, `explained/<rel>.md` | 없음 |
 | `/validate` | `knowledge/`·`reference/`·`explained/`, `meta/conventions/` 규칙 문서 | 같은 세 폴더의 위반 수정, 전체 검증 기준점 `.claude/cache/validate-last-full.txt`(gitignore, 체크아웃마다 따로) |
 | `/primary-source` | KA 내부, 외부 공식문서 | 없음 |
